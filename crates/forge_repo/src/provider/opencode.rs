@@ -6,7 +6,7 @@ use forge_app::domain::{
     ResultStream,
 };
 use forge_app::{EnvironmentInfra, HttpInfra};
-use forge_domain::ChatRepository;
+use forge_domain::{ChatRepository, ModelApi};
 use url::Url;
 
 use crate::provider::anthropic::AnthropicResponseRepository;
@@ -14,14 +14,7 @@ use crate::provider::google::GoogleResponseRepository;
 use crate::provider::openai::OpenAIResponseRepository;
 use crate::provider::openai_responses::OpenAIResponsesResponseRepository;
 
-/// OpenCode provider that routes to different backends based on model:
-/// - Claude models (claude-*) -> Anthropic endpoint
-/// - GPT-5 models (gpt-5*) -> OpenAIResponses endpoint
-/// - Gemini models (gemini-*) -> Google endpoint
-/// - Others (GLM, MiniMax, Kimi, etc.) -> OpenAI endpoint
-///
-/// Supports both OpenCode Zen and OpenCode Go by deriving endpoint URLs
-/// from the provider's configured base URL rather than hardcoding them.
+/// Routes OpenCode Models and Go through their supported inference APIs.
 pub struct OpenCodeZenResponseRepository<F> {
     openai_repo: OpenAIResponseRepository<F>,
     codex_repo: OpenAIResponsesResponseRepository<F>,
@@ -41,87 +34,26 @@ impl<F: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig> + Sync>
         }
     }
 
-    /// Determines which backend to use based on the model ID
-    fn get_backend(&self, model_id: &ModelId) -> OpenCodeBackend {
-        let model_str = model_id.as_str();
-
-        if model_str.starts_with("claude-") {
-            OpenCodeBackend::Anthropic
-        } else if model_str.starts_with("gpt-5") || model_str.starts_with("gpt-6") {
-            OpenCodeBackend::OpenAIResponses
-        } else if model_str.starts_with("gemini-") {
-            OpenCodeBackend::Google
-        } else {
-            OpenCodeBackend::OpenAI
-        }
-    }
-
-    /// Builds the appropriate provider for the given model.
-    ///
-    /// Derives the endpoint URL from the provider's configured base URL so that
-    /// both OpenCode Zen and OpenCode Go (and any future variants) are routed
-    /// to their correct endpoints.
-    fn build_provider(&self, provider: &Provider<Url>, model_id: &ModelId) -> Provider<Url> {
-        let backend = self.get_backend(model_id);
-        let mut new_provider = provider.clone();
-        let base = provider.url.as_str().trim_end_matches('/');
-
-        match backend {
-            OpenCodeBackend::Anthropic => {
-                // Claude models use /v1/messages endpoint
-                new_provider.url = Url::parse(&format!("{base}/v1/messages")).unwrap();
-                new_provider.response = Some(ProviderResponse::Anthropic);
-            }
-            OpenCodeBackend::OpenAIResponses => {
-                // GPT-5 models use /v1/responses endpoint
-                new_provider.url = Url::parse(&format!("{base}/v1/responses")).unwrap();
-                new_provider.response = Some(ProviderResponse::OpenAIResponses);
-            }
-            OpenCodeBackend::Google => {
-                // Gemini models use model-specific endpoint
-                new_provider.url = Url::parse(&format!("{base}/v1")).unwrap();
-                new_provider.response = Some(ProviderResponse::Google);
-            }
-            OpenCodeBackend::OpenAI => {
-                // Other models use /v1/chat/completions endpoint (default)
-                new_provider.url = Url::parse(&format!("{base}/v1/chat/completions")).unwrap();
-                new_provider.response = Some(ProviderResponse::OpenAI);
-            }
-        }
-
-        new_provider
-    }
-
     pub async fn chat(
         &self,
         model_id: &ModelId,
         context: ChatContext,
-        provider: Provider<Url>,
+        mut provider: Provider<Url>,
     ) -> ResultStream<ChatCompletionMessage, anyhow::Error> {
-        let backend = self.get_backend(model_id);
-        let adapted_provider = self.build_provider(&provider, model_id);
+        let (backend, url) = model_endpoint(&provider, model_id)?;
+        provider.url = url;
+        provider.response = Some(backend.clone());
 
         match backend {
-            OpenCodeBackend::Anthropic => {
-                self.anthropic_repo
-                    .chat(model_id, context, adapted_provider)
-                    .await
+            ProviderResponse::Anthropic => {
+                self.anthropic_repo.chat(model_id, context, provider).await
             }
-            OpenCodeBackend::OpenAIResponses => {
-                self.codex_repo
-                    .chat(model_id, context, adapted_provider)
-                    .await
+            ProviderResponse::OpenAIResponses => {
+                self.codex_repo.chat(model_id, context, provider).await
             }
-            OpenCodeBackend::Google => {
-                self.google_repo
-                    .chat(model_id, context, adapted_provider)
-                    .await
-            }
-            OpenCodeBackend::OpenAI => {
-                self.openai_repo
-                    .chat(model_id, context, adapted_provider)
-                    .await
-            }
+            ProviderResponse::Google => self.google_repo.chat(model_id, context, provider).await,
+            ProviderResponse::OpenAI => self.openai_repo.chat(model_id, context, provider).await,
+            _ => anyhow::bail!("Unsupported OpenCode backend: {backend:?}"),
         }
     }
 
@@ -142,81 +74,124 @@ impl<F: HttpInfra + EnvironmentInfra<Config = forge_config::ForgeConfig> + Sync>
     }
 }
 
-/// Backend type for OpenCode Zen routing
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OpenCodeBackend {
-    OpenAI,
-    OpenAIResponses,
-    Anthropic,
-    Google,
+/// Resolves the wire format and URL as a pair. Some models use different
+/// formats on Go and Zen, so the provider's catalog takes precedence.
+fn model_endpoint(provider: &Provider<Url>, model_id: &ModelId) -> Result<(ProviderResponse, Url)> {
+    let api = provider.model_api(model_id).unwrap_or_else(|| {
+        // Preserve routing for older catalogs and manually entered model IDs.
+        let id = model_id.as_str();
+        if id.starts_with("claude-") {
+            ModelApi::Messages
+        } else if id.starts_with("gpt-5") || id.starts_with("gpt-6") {
+            ModelApi::Responses
+        } else if id.starts_with("gemini-") {
+            ModelApi::GenerateContent
+        } else {
+            ModelApi::ChatCompletions
+        }
+    });
+    let (backend, current, legacy) = match api {
+        ModelApi::Messages => (
+            ProviderResponse::Anthropic,
+            "anthropic/v1/messages",
+            "v1/messages",
+        ),
+        ModelApi::Responses => (
+            ProviderResponse::OpenAIResponses,
+            "openai/v1/responses",
+            "v1/responses",
+        ),
+        ModelApi::GenerateContent => (ProviderResponse::Google, "google/v1beta", "v1"),
+        ModelApi::ChatCompletions => (
+            ProviderResponse::OpenAI,
+            "openai/v1/chat/completions",
+            "v1/chat/completions",
+        ),
+        ModelApi::ResponsesLite => anyhow::bail!("OpenCode does not serve Codex Responses Lite"),
+    };
+    let mut url = provider.url.clone();
+    let base = url.path().trim_end_matches('/');
+    let suffix = if base.ends_with("/inference") || base.ends_with("/inference/go") {
+        current
+    } else {
+        legacy
+    };
+    url.set_path(&format!("{base}/{suffix}"));
+    Ok((backend, url))
 }
 
 #[cfg(test)]
 mod tests {
+    use forge_domain::{ModelSource, ProviderId, ProviderType};
     use pretty_assertions::assert_eq;
 
     use super::*;
 
-    /// Helper function to determine backend routing (mirrors get_backend logic)
-    fn get_backend_for_test(model_id: &str) -> OpenCodeBackend {
-        if model_id.starts_with("claude-") {
-            OpenCodeBackend::Anthropic
-        } else if model_id.starts_with("gpt-5") {
-            OpenCodeBackend::OpenAIResponses
-        } else if model_id.starts_with("gemini-") {
-            OpenCodeBackend::Google
-        } else {
-            OpenCodeBackend::OpenAI
+    fn fixture(base: &str, models: Vec<Model>) -> Provider<Url> {
+        Provider {
+            id: ProviderId::OPENCODE_GO,
+            provider_type: ProviderType::Llm,
+            url: Url::parse(base).unwrap(),
+            response: Some(ProviderResponse::OpenCode),
+            models: Some(ModelSource::Hardcoded(models)),
+            auth_methods: vec![],
+            url_params: vec![],
+            custom_headers: None,
+            credential: None,
         }
     }
 
     #[test]
-    fn test_model_routing() {
-        // Test Claude models route to Anthropic
-        assert_eq!(
-            get_backend_for_test("claude-opus-4-6"),
-            OpenCodeBackend::Anthropic
-        );
-        assert_eq!(
-            get_backend_for_test("claude-sonnet-4-5"),
-            OpenCodeBackend::Anthropic
-        );
-        assert_eq!(
-            get_backend_for_test("claude-haiku-4-5"),
-            OpenCodeBackend::Anthropic
-        );
+    fn model_uses_its_providers_protocol_and_prefix() {
+        let model_id = ModelId::from("qwen3.8-max");
+        for (base, api, backend, path) in [
+            (
+                "https://opencode.ai/inference",
+                ModelApi::ChatCompletions,
+                ProviderResponse::OpenAI,
+                "/inference/openai/v1/chat/completions",
+            ),
+            (
+                "https://opencode.ai/inference/go",
+                ModelApi::Messages,
+                ProviderResponse::Anthropic,
+                "/inference/go/anthropic/v1/messages",
+            ),
+        ] {
+            let provider = fixture(base, vec![Model::new(model_id.clone()).model_api(api)]);
+            let (actual_backend, url) = model_endpoint(&provider, &model_id).unwrap();
+            assert_eq!((actual_backend, url.path()), (backend, path));
+        }
+    }
 
-        // Test GPT-5 models route to OpenAIResponses
-        assert_eq!(
-            get_backend_for_test("gpt-5.4-pro"),
-            OpenCodeBackend::OpenAIResponses
-        );
-        assert_eq!(
-            get_backend_for_test("gpt-5"),
-            OpenCodeBackend::OpenAIResponses
-        );
-        assert_eq!(
-            get_backend_for_test("gpt-5.1-codex"),
-            OpenCodeBackend::OpenAIResponses
-        );
-
-        // Test Gemini models route to Google
-        assert_eq!(
-            get_backend_for_test("gemini-3.1-pro"),
-            OpenCodeBackend::Google
-        );
-        assert_eq!(
-            get_backend_for_test("gemini-3-flash"),
-            OpenCodeBackend::Google
-        );
-
-        // Test other models route to OpenAI
-        assert_eq!(get_backend_for_test("glm-5"), OpenCodeBackend::OpenAI);
-        assert_eq!(
-            get_backend_for_test("minimax-m2.5"),
-            OpenCodeBackend::OpenAI
-        );
-        assert_eq!(get_backend_for_test("kimi-k2.5"), OpenCodeBackend::OpenAI);
-        assert_eq!(get_backend_for_test("big-pickle"), OpenCodeBackend::OpenAI);
+    #[test]
+    fn legacy_catalog_and_custom_base_keep_family_routing() {
+        let provider = fixture("https://proxy.example/custom/go", vec![]);
+        for (id, backend, path) in [
+            (
+                "claude-opus-5",
+                ProviderResponse::Anthropic,
+                "/custom/go/v1/messages",
+            ),
+            (
+                "gpt-5.4",
+                ProviderResponse::OpenAIResponses,
+                "/custom/go/v1/responses",
+            ),
+            (
+                "gpt-6.2-sol",
+                ProviderResponse::OpenAIResponses,
+                "/custom/go/v1/responses",
+            ),
+            ("gemini-4-neon", ProviderResponse::Google, "/custom/go/v1"),
+            (
+                "glm-5.4",
+                ProviderResponse::OpenAI,
+                "/custom/go/v1/chat/completions",
+            ),
+        ] {
+            let (actual_backend, url) = model_endpoint(&provider, &id.into()).unwrap();
+            assert_eq!((actual_backend, url.path()), (backend, path));
+        }
     }
 }

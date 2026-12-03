@@ -117,7 +117,11 @@ impl From<Model> for forge_domain::Model {
             .unwrap_or_else(|| vec![forge_domain::InputModality::Text]);
 
         let tools_supported = has_param("tools");
-        let supports_parallel_tool_calls = has_param("supports_parallel_tool_calls");
+        let supports_parallel_tool_calls = value.supported_parameters.as_ref().map(|params| {
+            params
+                .iter()
+                .any(|p| p == "parallel_tool_calls" || p == "supports_parallel_tool_calls")
+        });
         let supports_reasoning = has_param("reasoning");
 
         forge_domain::Model {
@@ -128,6 +132,7 @@ impl From<Model> for forge_domain::Model {
             tools_supported,
             supports_parallel_tool_calls,
             supports_reasoning,
+            model_api: None,
             input_modalities,
         }
     }

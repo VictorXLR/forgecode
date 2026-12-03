@@ -1246,6 +1246,7 @@ mod tests {
             tools_supported,
             supports_parallel_tool_calls: None,
             supports_reasoning: None,
+            model_api: None,
             input_modalities: vec![InputModality::Text],
         }
     }

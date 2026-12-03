@@ -62,7 +62,10 @@ impl<H: HttpInfra> Anthropic<H> {
             // For Vertex AI, use Authorization: Bearer with Google ADC token
             // For OAuth, use Authorization: Bearer
             // For API key, use x-api-key header
-            if self.provider.id == ProviderId::VERTEX_AI_ANTHROPIC || self.use_oauth {
+            if self.provider.id == ProviderId::VERTEX_AI_ANTHROPIC
+                || self.provider.id.is_opencode()
+                || self.use_oauth
+            {
                 headers.push(("authorization".to_string(), format!("Bearer {}", api_key)));
             } else {
                 headers.push(("x-api-key".to_string(), api_key.to_string()));
@@ -113,7 +116,7 @@ impl<T: HttpInfra> Anthropic<T> {
     /// Determines whether this provider should bypass reqwest-eventsource
     /// content-type validation and parse SSE from raw bytes instead.
     fn should_use_raw_sse(&self) -> bool {
-        self.provider.id == ProviderId::OPENCODE_ZEN
+        self.provider.id.is_opencode()
     }
 
     pub async fn chat(

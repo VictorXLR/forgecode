@@ -307,33 +307,80 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
     pub async fn get_all_provider_models(&self) -> Result<Vec<ProviderModels>> {
         let all_providers = self.services.get_all_providers().await?;
 
-        // Build one future per configured provider, preserving the error on
-        // failure.
-        let futures: Vec<_> = all_providers
+        let fetches = all_providers
             .into_iter()
             .filter_map(|any_provider| any_provider.into_configured())
-            .map(|provider| {
-                let provider_id = provider.id.clone();
-                let services = self.services.clone();
-                async move {
-                    let result: Result<ProviderModels> = async {
-                        let refreshed = services
-                            .provider_auth_service()
-                            .refresh_provider_credential(provider)
-                            .await?;
-                        let models = services.models(refreshed).await?;
-                        Ok(ProviderModels { provider_id, models })
-                    }
-                    .await;
-                    result
+            .filter(|provider| provider.provider_type == ProviderType::Llm)
+            .map(|provider| async move {
+                let id = provider.id.clone();
+                let result = async {
+                    let refreshed = self
+                        .services
+                        .provider_auth_service()
+                        .refresh_provider_credential(provider)
+                        .await?;
+                    self.services.models(refreshed).await
                 }
-            })
-            .collect();
+                .await;
+                (id, result)
+            });
 
-        // Execute all provider fetches concurrently.
-        futures::future::join_all(futures)
-            .await
-            .into_iter()
-            .collect::<anyhow::Result<Vec<_>>>()
+        available_provider_models(futures::future::join_all(fetches).await)
+    }
+}
+
+fn available_provider_models(
+    results: Vec<(ProviderId, Result<Vec<Model>>)>,
+) -> Result<Vec<ProviderModels>> {
+    let mut available = Vec::new();
+    let mut first_error = None;
+    for (provider_id, result) in results {
+        match result {
+            Ok(models) => available.push(ProviderModels { provider_id, models }),
+            Err(error) => {
+                tracing::warn!(%provider_id, %error, "Could not list provider models");
+                first_error.get_or_insert_with(|| {
+                    error.context(format!("Could not list models for {provider_id}"))
+                });
+            }
+        }
+    }
+    if available.is_empty()
+        && let Some(error) = first_error
+    {
+        return Err(error);
+    }
+    Ok(available)
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn one_unavailable_provider_does_not_hide_other_models() {
+        let fixture = vec![
+            (ProviderId::OPEN_ROUTER, Err(anyhow::anyhow!("unreachable"))),
+            (ProviderId::OPENAI, Ok(vec![Model::new("gpt-6.2-sol")])),
+        ];
+        let actual = available_provider_models(fixture).unwrap();
+        let expected = vec![ProviderModels {
+            provider_id: ProviderId::OPENAI,
+            models: vec![Model::new("gpt-6.2-sol")],
+        }];
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn all_providers_unavailable_returns_first_cause() {
+        let fixture = vec![
+            (ProviderId::OPEN_ROUTER, Err(anyhow::anyhow!("unreachable"))),
+            (ProviderId::OPENAI, Err(anyhow::anyhow!("expired"))),
+        ];
+        let actual = available_provider_models(fixture).unwrap_err();
+        assert_eq!(actual.root_cause().to_string(), "unreachable");
+        assert!(actual.to_string().contains("OpenRouter"));
     }
 }

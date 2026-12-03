@@ -79,6 +79,15 @@ impl<F: EnvironmentInfra<Config = forge_config::ForgeConfig> + HttpInfra + Sync>
     async fn models(&self, provider: Provider<Url>) -> anyhow::Result<Vec<Model>> {
         use forge_app::KVStore;
 
+        // Only remote lists need caching. Read embedded and user-configured
+        // lists directly so a new catalog takes effect on the first invocation.
+        if matches!(
+            provider.models(),
+            Some(forge_domain::ModelSource::Hardcoded(_))
+        ) {
+            return self.router.models(provider).await;
+        }
+
         let cache_key = format!("models:{}", provider.id);
 
         if let Ok(Some(cached)) = self

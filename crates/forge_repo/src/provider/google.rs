@@ -184,7 +184,7 @@ impl<F: HttpInfra> GoogleResponseRepository<F> {
             token,
             chat_url,
             models,
-            use_api_key_header,
+            use_api_key_header && !provider.id.is_opencode(),
         ))
     }
 }

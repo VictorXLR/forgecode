@@ -7,7 +7,7 @@ use forge_app::domain::{
 };
 use forge_app::dto::openai::{
     COPILOT_AUTO_MODEL_ID, CopilotListModelResponse, ListModelResponse, ProviderPipeline, Request,
-    Response, copilot_auto_model,
+    Response, copilot_auto_model, hugging_face_models,
 };
 use forge_app::{EnvironmentInfra, HttpInfra};
 use forge_domain::{ChatRepository, Provider};
@@ -274,6 +274,11 @@ impl<H: HttpInfra> OpenAIProvider<H> {
                             anyhow::bail!(error)
                         }
                         Ok(response) => {
+                            if self.provider.id == ProviderId::HUGGING_FACE {
+                                return hugging_face_models(&response)
+                                    .with_context(|| format_http_context(None, "GET", url))
+                                    .context("Failed to deserialize Hugging Face models response");
+                            }
                             // GitHub Copilot's /models endpoint uses a
                             // different schema
                             // (capabilities, limits, policy) than the standard

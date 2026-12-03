@@ -1489,7 +1489,7 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                         if supported { status::YES } else { status::NO },
                     )
                 } else {
-                    info = info.add_key_value("Tools", markers::EMPTY)
+                    info = info.add_key_value("Tool Supported", markers::EMPTY)
                 }
 
                 // Add image modality support indicator
@@ -3048,7 +3048,7 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                         if supported { status::YES } else { status::NO },
                     );
                 } else {
-                    info = info.add_key_value("Tools", markers::EMPTY);
+                    info = info.add_key_value("Tool Supported", markers::EMPTY);
                 }
 
                 let supports_image = model
@@ -3664,10 +3664,9 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
         let mut rows = vec![SelectRow::header(header.to_string())];
         for (index, line) in all_lines.iter().skip(1).enumerate() {
             if let Some(provider) = sorted.get(index) {
-                rows.push(SelectRow::new(
-                    provider.id().as_ref().to_string(),
-                    line.to_string(),
-                ));
+                let id = provider.id();
+                let search = format!("{} {}", id.as_ref(), id);
+                rows.push(SelectRow::new(id.as_ref().to_string(), line.to_string()).search(search));
             }
         }
 

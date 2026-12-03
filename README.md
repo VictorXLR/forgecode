@@ -317,7 +317,7 @@ Some commands change settings for the current session only. Others persist to yo
 
 # Persistent (saved to config file)
 :config-model <model-id>       # Set default model globally  (alias: :cm)
-:config-provider               # Switch provider globally    (alias: :provider, :p)
+:provider                      # Choose a provider to configure (aliases: :login, :provider-login)
 :config-reasoning-effort <lvl> # Set default reasoning effort globally (alias: :cre)
 :config-commit-model <id>      # Set model used for :commit  (alias: :ccm)
 :config-suggest-model <id>     # Set model used for :suggest (alias: :csm)
@@ -401,7 +401,7 @@ After running `:sync`, the AI can search your codebase by meaning rather than ex
 | `:sync` | `:workspace-sync` | Index codebase for semantic search |
 | `:tools` | `:t` | List available tools |
 | `:skill` | | List available skills |
-| `:login` | `:provider-login` | Login to a provider |
+| `:provider` | `:login`, `:provider-login` | Choose a provider to configure |
 | `:logout` | | Logout from a provider |
 | `:keyboard-shortcuts` | `:kb` | Show keyboard shortcuts |
 | `:doctor` | | Run shell environment diagnostics |
@@ -511,6 +511,10 @@ forge provider list
 #### Deprecated: Environment Variables
 
 > **⚠️ DEPRECATED**: Using `.env` files for provider configuration is deprecated and will be removed in a future version. Please use `forge provider login` instead.
+
+The model picker lists models for your configured providers. `forge list provider --porcelain` shows provider IDs, and `forge list model --porcelain` shows model/provider pairs. A `[[providers]]` entry that supplies its own `models` replaces that provider’s built-in list.
+
+Maintainers can refresh the embedded OpenCode Models and Go entries from the [public model lists](https://opencode.ai/docs/console/api/models) with `python3 scripts/refresh-opencode-models.py`.
 
 For backward compatibility, Forge still supports environment variables. On first run, any credentials found in environment variables will be automatically migrated to file-based storage.
 
@@ -630,7 +634,7 @@ OPENAI_API_KEY=<your_openai_api_key>
 
 ```yaml
 # forge.yaml
-model: o3-mini-high
+model: gpt-6.2-sol
 ```
 
 </details>
@@ -645,7 +649,7 @@ ANTHROPIC_API_KEY=<your_anthropic_api_key>
 
 ```yaml
 # forge.yaml
-model: claude-3.7-sonnet
+model: claude-sonnet-5-5
 ```
 
 </details>
@@ -718,14 +722,20 @@ model: <provider-specific-model>
 
 ```bash
 # .env
-OPENAI_API_KEY=<your_groq_api_key>
-OPENAI_URL=https://api.groq.com/openai/v1
+GROQ_API_KEY=<your_groq_api_key>
 ```
 
 ```yaml
 # forge.yaml
-model: deepseek-r1-distill-llama-70b
+model: openai/gpt-oss-120b
 ```
+
+</details>
+
+<details>
+<summary><strong>Hugging Face Inference Providers</strong></summary>
+
+Use `forge provider login` and choose **Hugging Face**, or set `HF_TOKEN` to a token with Inference Providers access. Use `:model` to select a model from the router’s live chat catalog.
 
 </details>
 

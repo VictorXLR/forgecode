@@ -24,19 +24,40 @@ pub struct ListModelResponse {
 pub struct Model {
     pub id: String,
     pub display_name: Option<String>,
+    max_input_tokens: Option<u64>,
+    capabilities: Option<ModelCapabilities>,
+}
+
+#[derive(Default, Deserialize)]
+struct ModelCapabilities {
+    image_input: Option<Capability>,
+    thinking: Option<Capability>,
+}
+
+#[derive(Deserialize)]
+struct Capability {
+    supported: bool,
 }
 
 impl From<Model> for forge_domain::Model {
     fn from(value: Model) -> Self {
-        let context_length = get_context_length(&value.id);
-        let input_modalities = if value.id.contains("claude-3")
-            || value.id.contains("claude-4")
-            || value.id.contains("claude-sonnet")
-            || value.id.contains("claude-opus")
-            || value.id.contains("claude-haiku")
-            || value.id.contains("claude-mythos")
-            || value.id.contains("claude-fable")
-        {
+        let context_length = value
+            .max_input_tokens
+            .or_else(|| get_context_length(&value.id));
+        let capabilities = value.capabilities.unwrap_or_default();
+        let supports_images = capabilities
+            .image_input
+            .map(|c| c.supported)
+            .unwrap_or_else(|| {
+                value.id.contains("claude-3")
+                    || value.id.contains("claude-4")
+                    || value.id.contains("claude-sonnet")
+                    || value.id.contains("claude-opus")
+                    || value.id.contains("claude-haiku")
+                    || value.id.contains("claude-mythos")
+                    || value.id.contains("claude-fable")
+            });
+        let input_modalities = if supports_images {
             vec![
                 forge_domain::InputModality::Text,
                 forge_domain::InputModality::Image,
@@ -52,7 +73,8 @@ impl From<Model> for forge_domain::Model {
             context_length,
             tools_supported: Some(true),
             supports_parallel_tool_calls: None,
-            supports_reasoning: None,
+            supports_reasoning: capabilities.thinking.map(|c| c.supported),
+            model_api: None,
             input_modalities,
         }
     }
@@ -84,8 +106,11 @@ fn get_context_length(model_id: &str) -> Option<u64> {
         return Some(1_000_000);
     }
 
-    // Claude Sonnet 5 and Opus 5 / Opus 5.5 (1M context)
-    if model_id.starts_with("claude-sonnet-5") || model_id.starts_with("claude-opus-5") {
+    // Claude 5 models with a 1M context window
+    if model_id.starts_with("claude-sonnet-5")
+        || model_id.starts_with("claude-opus-5")
+        || model_id == "claude-haiku-5-5"
+    {
         return Some(1_000_000);
     }
 
@@ -164,11 +189,9 @@ impl From<Usage> for forge_domain::Usage {
     fn from(usage: Usage) -> Self {
         // Anthropic token breakdown:
         // - input_tokens: tokens NOT from cache (billed at full price)
-        // - cache_creation_input_tokens: tokens written to cache (billed at
-        //   full price
+        // - cache_creation_input_tokens: tokens written to cache (billed at full price
         //   + write cost)
-        // - cache_read_input_tokens: tokens read from cache (billed at 90%
-        //   discount)
+        // - cache_read_input_tokens: tokens read from cache (billed at 90% discount)
         // Total input = input_tokens + cache_creation_input_tokens +
         // cache_read_input_tokens
 
@@ -799,10 +822,31 @@ mod tests {
     }
 
     #[test]
+    fn model_list_uses_reported_capabilities_for_new_models() {
+        let fixture = serde_json::json!({
+            "id": "future-model", "max_input_tokens": 1_000_000,
+            "capabilities": {"image_input": {"supported": true}, "thinking": {"supported": true}}
+        });
+
+        let actual: forge_domain::Model = serde_json::from_value::<Model>(fixture).unwrap().into();
+        let expected = forge_domain::Model::new("future-model")
+            .context_length(1_000_000)
+            .tools_supported(true)
+            .supports_reasoning(true)
+            .input_modalities(vec![
+                forge_domain::InputModality::Text,
+                forge_domain::InputModality::Image,
+            ]);
+        pretty_assertions::assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn test_model_conversion_includes_context_length() {
         let fixture = Model {
             id: "claude-sonnet-4-5-20250929".to_string(),
             display_name: Some("Claude 3.5 Sonnet (New)".to_string()),
+            max_input_tokens: None,
+            capabilities: None,
         };
 
         let actual: forge_domain::Model = fixture.into();
@@ -817,6 +861,8 @@ mod tests {
         let fixture = Model {
             id: "unknown-claude-model".to_string(),
             display_name: Some("Unknown Model".to_string()),
+            max_input_tokens: None,
+            capabilities: None,
         };
 
         let actual: forge_domain::Model = fixture.into();

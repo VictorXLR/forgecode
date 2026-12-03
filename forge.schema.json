@@ -703,6 +703,17 @@
             "$ref": "#/$defs/InputModality"
           }
         },
+        "model_api": {
+          "description": "Overrides the provider's default routing for this model on OpenCode or\nCodex.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelApi"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "name": {
           "type": [
             "string",
@@ -732,6 +743,17 @@
       },
       "required": [
         "id"
+      ]
+    },
+    "ModelApi": {
+      "description": "Request format for a model on a provider that serves multiple APIs.",
+      "type": "string",
+      "enum": [
+        "chat-completions",
+        "responses",
+        "responses-lite",
+        "messages",
+        "generate-content"
       ]
     },
     "ModelConfig": {

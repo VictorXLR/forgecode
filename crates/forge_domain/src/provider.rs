@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use strum_macros::{Display, EnumString};
 use url::Url;
 
-use crate::{ApiKey, AuthCredential, AuthDetails, Model, Template};
+use crate::{ApiKey, AuthCredential, AuthDetails, Model, ModelApi, ModelId, Template};
 
 /// Distinguishes between different categories of providers
 #[derive(
@@ -89,6 +89,16 @@ impl ProviderId {
     pub const MOONSHOT: ProviderId = ProviderId(Cow::Borrowed("moonshot"));
     pub const ALIBABA_TOKEN_PLAN: ProviderId = ProviderId(Cow::Borrowed("alibaba_token_plan"));
 
+    pub const DEEPSEEK: ProviderId = ProviderId(Cow::Borrowed("deepseek"));
+    pub const LLAMA_CPP: ProviderId = ProviderId(Cow::Borrowed("llama_cpp"));
+    pub const VLLM: ProviderId = ProviderId(Cow::Borrowed("vllm"));
+    pub const JAN_AI: ProviderId = ProviderId(Cow::Borrowed("jan_ai"));
+    pub const OLLAMA: ProviderId = ProviderId(Cow::Borrowed("ollama"));
+    pub const LM_STUDIO: ProviderId = ProviderId(Cow::Borrowed("lm_studio"));
+    pub const ALIBABA_CODING: ProviderId = ProviderId(Cow::Borrowed("alibaba_coding"));
+    pub const GROQ: ProviderId = ProviderId(Cow::Borrowed("groq"));
+    pub const HUGGING_FACE: ProviderId = ProviderId(Cow::Borrowed("hugging_face"));
+
     /// Returns all built-in provider IDs
     ///
     /// This includes all providers defined as constants in this implementation.
@@ -135,7 +145,21 @@ impl ProviderId {
             ProviderId::KIMI_CODING,
             ProviderId::MOONSHOT,
             ProviderId::ALIBABA_TOKEN_PLAN,
+            ProviderId::DEEPSEEK,
+            ProviderId::LLAMA_CPP,
+            ProviderId::VLLM,
+            ProviderId::JAN_AI,
+            ProviderId::OLLAMA,
+            ProviderId::LM_STUDIO,
+            ProviderId::ALIBABA_CODING,
+            ProviderId::GROQ,
+            ProviderId::HUGGING_FACE,
         ]
+    }
+
+    /// Whether this ID belongs to an OpenCode inference provider.
+    pub fn is_opencode(&self) -> bool {
+        *self == Self::OPENCODE_ZEN || *self == Self::OPENCODE_GO
     }
 
     /// Returns the display name for UI (UpperCamelCase with special handling
@@ -173,6 +197,7 @@ impl ProviderId {
             "neuralwatt" => "Neuralwatt".to_string(),
             "orca_router" => "OrcaRouter".to_string(),
             "meta" => "Meta".to_string(),
+            "hugging_face" => "Hugging Face".to_string(),
             _ => {
                 // For other providers, use UpperCamelCase conversion
                 use convert_case::{Case, Casing};
@@ -192,53 +217,11 @@ impl std::str::FromStr for ProviderId {
     type Err = std::convert::Infallible;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        // Check if it's a built-in provider first
-        let provider = match s {
-            "forge" => ProviderId::FORGE,
-            "openai" => ProviderId::OPENAI,
-            "open_router" => ProviderId::OPEN_ROUTER,
-            "requesty" => ProviderId::REQUESTY,
-            "zai" => ProviderId::ZAI,
-            "zai_coding" => ProviderId::ZAI_CODING,
-            "cerebras" => ProviderId::CEREBRAS,
-            "xai" => ProviderId::XAI,
-            "anthropic" => ProviderId::ANTHROPIC,
-            "claude_code" => ProviderId::CLAUDE_CODE,
-            "vertex_ai" => ProviderId::VERTEX_AI,
-            "big_model" => ProviderId::BIG_MODEL,
-            "azure" => ProviderId::AZURE,
-            "github_copilot" => ProviderId::GITHUB_COPILOT,
-            "openai_compatible" => ProviderId::OPENAI_COMPATIBLE,
-            "openai_responses_compatible" => ProviderId::OPENAI_RESPONSES_COMPATIBLE,
-            "anthropic_compatible" => ProviderId::ANTHROPIC_COMPATIBLE,
-            "forge_services" => ProviderId::FORGE_SERVICES,
-            "io_intelligence" => ProviderId::IO_INTELLIGENCE,
-            "minimax" => ProviderId::MINIMAX,
-            "codex" => ProviderId::CODEX,
-            "opencode_go" => ProviderId::OPENCODE_GO,
-            "fireworks-ai" => ProviderId::FIREWORKS_AI,
-            "fireworks-ai-firepass" => ProviderId::FIREWORKS_AI_FIREPASS,
-            "novita" => ProviderId::NOVITA,
-            "vertex_ai_anthropic" => ProviderId::VERTEX_AI_ANTHROPIC,
-            "bedrock" => ProviderId::BEDROCK,
-            "opencode_zen" => ProviderId::OPENCODE_ZEN,
-            "vivgrid" => ProviderId::VIVGRID,
-            "google_ai_studio" => ProviderId::GOOGLE_AI_STUDIO,
-            "modal" => ProviderId::MODAL,
-            "adal" => ProviderId::ADAL,
-            "xiaomi_mimo" => ProviderId::XIAOMI_MIMO,
-            "nvidia" => ProviderId::NVIDIA,
-            "ambient" => ProviderId::AMBIENT,
-            "neuralwatt" => ProviderId::NEURALWATT,
-            "orca_router" => ProviderId::ORCA_ROUTER,
-            "meta" => ProviderId::META,
-            "kimi_coding" => ProviderId::KIMI_CODING,
-            "moonshot" => ProviderId::MOONSHOT,
-            "alibaba_token_plan" => ProviderId::ALIBABA_TOKEN_PLAN,
-            // For custom providers, use Cow::Owned to avoid memory leaks
-            custom => ProviderId(Cow::Owned(custom.to_string())),
-        };
-        Ok(provider)
+        Ok(Self::built_in_providers()
+            .iter()
+            .find(|id| id.0 == s)
+            .cloned()
+            .unwrap_or_else(|| ProviderId(Cow::Owned(s.to_owned()))))
     }
 }
 
@@ -293,6 +276,15 @@ impl<T> Provider<T> {
     }
     pub fn models(&self) -> Option<&ModelSource<T>> {
         self.models.as_ref()
+    }
+
+    /// Returns the request format specified for this model in the provider
+    /// catalog.
+    pub fn model_api(&self, id: &ModelId) -> Option<ModelApi> {
+        let ModelSource::Hardcoded(models) = self.models()? else {
+            return None;
+        };
+        models.iter().find(|model| model.id == *id)?.model_api
     }
 }
 

@@ -44,7 +44,7 @@ impl<H: HttpInfra> OpenAIResponsesProvider<H> {
         use forge_domain::ProviderId;
 
         if provider.id == ProviderId::CODEX
-            || provider.id == ProviderId::OPENCODE_ZEN
+            || provider.id.is_opencode()
             || provider.id == ProviderId::OPENAI_RESPONSES_COMPATIBLE
         {
             // These providers already configure a complete Responses endpoint,
@@ -420,7 +420,12 @@ fn responses_endpoint_from_api_base(api_base: &Url) -> Url {
 }
 
 fn is_codex_responses_lite(provider: &Provider<Url>, model: &ModelId) -> bool {
-    provider.id == forge_domain::ProviderId::CODEX && model.as_str() == "gpt-5.6-luna"
+    provider.id == forge_domain::ProviderId::CODEX
+        && match provider.model_api(model) {
+            Some(api) => api == forge_domain::ModelApi::ResponsesLite,
+            // Older user catalogs predate the per-model API field.
+            None => model.as_str() == "gpt-5.6-luna",
+        }
 }
 
 fn add_codex_responses_lite_headers(
@@ -1627,6 +1632,18 @@ mod tests {
         let actual = fixture.contains_key(CODEX_RESPONSES_LITE_HEADER);
         let expected = false;
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn catalog_selects_lite_only_for_the_codex_provider() {
+        let model_id = ModelId::from("gpt-6.2-sol");
+        let model = Model::new(model_id.clone()).model_api(forge_domain::ModelApi::ResponsesLite);
+        let mut provider = openai_responses("test-key", "https://api.openai.com/v1");
+        provider.models = Some(forge_domain::ModelSource::Hardcoded(vec![model]));
+        assert!(!is_codex_responses_lite(&provider, &model_id));
+
+        provider.id = ProviderId::CODEX;
+        assert!(is_codex_responses_lite(&provider, &model_id));
     }
 
     /// Test fixture for a standard Responses request with tools,

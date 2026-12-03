@@ -678,6 +678,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn embedded_catalog_matches_registered_ids_without_duplicates() {
+        let configs = get_provider_configs();
+        let mut actual: Vec<_> = configs.iter().map(|c| c.id.clone()).collect();
+        actual.sort();
+        let mut expected = ProviderId::built_in_providers().to_vec();
+        expected.sort();
+        expected.dedup();
+        assert_eq!(actual, expected);
+
+        for config in configs {
+            if let Some(Models::Hardcoded(models)) = &config.models {
+                let mut ids = std::collections::HashSet::new();
+                for model in models {
+                    assert!(
+                        ids.insert(&model.id),
+                        "Duplicate {} in {}",
+                        model.id,
+                        config.id
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn test_load_provider_configs() {
         let configs = get_provider_configs();
         assert!(!configs.is_empty());

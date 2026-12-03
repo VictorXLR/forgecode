@@ -23,6 +23,17 @@ fn default_input_modalities() -> Vec<InputModality> {
     vec![InputModality::Text]
 }
 
+/// Request format for a model on a provider that serves multiple APIs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, JsonSchema, Dummy)]
+#[serde(rename_all = "kebab-case")]
+pub enum ModelApi {
+    ChatCompletions,
+    Responses,
+    ResponsesLite,
+    Messages,
+    GenerateContent,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, Setters, JsonSchema, Dummy)]
 #[setters(strip_option)]
 pub struct Model {
@@ -36,6 +47,10 @@ pub struct Model {
     pub supports_parallel_tool_calls: Option<bool>,
     /// Whether the model supports reasoning
     pub supports_reasoning: Option<bool>,
+    /// Overrides the provider's default routing for this model on OpenCode or
+    /// Codex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_api: Option<ModelApi>,
     /// Input modalities supported by the model (defaults to text-only)
     #[serde(default = "default_input_modalities")]
     pub input_modalities: Vec<InputModality>,
@@ -74,6 +89,7 @@ impl Model {
             tools_supported: None,
             supports_parallel_tool_calls: None,
             supports_reasoning: None,
+            model_api: None,
             input_modalities: default_input_modalities(),
         }
     }

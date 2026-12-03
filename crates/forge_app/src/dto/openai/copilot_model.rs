@@ -26,6 +26,7 @@ pub fn copilot_auto_model() -> forge_domain::Model {
         tools_supported: Some(true),
         supports_parallel_tool_calls: None,
         supports_reasoning: None,
+        model_api: None,
         input_modalities: vec![forge_domain::InputModality::Text],
     }
 }
@@ -186,6 +187,7 @@ impl From<CopilotModel> for forge_domain::Model {
             tools_supported,
             supports_parallel_tool_calls,
             supports_reasoning,
+            model_api: None,
             input_modalities,
         }
     }
@@ -329,6 +331,7 @@ mod tests {
             tools_supported: Some(true),
             supports_parallel_tool_calls: Some(true),
             supports_reasoning: Some(true),
+            model_api: None,
             input_modalities: vec![
                 forge_domain::InputModality::Text,
                 forge_domain::InputModality::Image,

@@ -103,6 +103,9 @@ pub enum TopLevelCommand {
         porcelain: bool,
     },
 
+    /// Estimate LLM spend across 24h, 7d, 30d, 90d, and this month.
+    Cost(CostArgs),
+
     /// Get, set, or list configuration values.
     Config(ConfigCommandGroup),
 
@@ -933,6 +936,35 @@ impl From<DataCommandGroup> for forge_domain::DataGenerationParameters {
 pub enum VscodeCommand {
     /// Install the Forge VS Code extension.
     InstallExtension,
+}
+
+/// Arguments for the `forge cost` spend estimation command.
+#[derive(Parser, Debug, Clone)]
+pub struct CostArgs {
+    /// Focus window for detailed breakdown (24h, 7d, 30d, 90d, month, all).
+    #[arg(value_name = "PERIOD")]
+    pub period: Option<String>,
+
+    /// Restrict spend calculation to the current workspace only.
+    #[arg(long, short = 'w')]
+    pub workspace: bool,
+
+    /// Conversation ID to highlight as the active session.
+    #[arg(long, alias = "cid")]
+    pub conversation_id: Option<ConversationId>,
+
+    /// Output in machine-readable TSV format.
+    #[arg(long)]
+    pub porcelain: bool,
+
+    /// Output in structured JSON format.
+    #[arg(long)]
+    pub json: bool,
+
+    /// Print the static spend dashboard without launching the interactive
+    /// navigator.
+    #[arg(long)]
+    pub no_interactive: bool,
 }
 
 /// Update command arguments.
@@ -2050,5 +2082,48 @@ mod tests {
             _ => panic!("Expected Update command"),
         };
         assert!(!actual);
+    }
+
+    #[test]
+    fn test_cost_default_args() {
+        let fixture = Cli::parse_from(["forge", "cost"]);
+        let actual = match fixture.subcommands {
+            Some(TopLevelCommand::Cost(args)) => (
+                args.period,
+                args.workspace,
+                args.conversation_id,
+                args.porcelain,
+                args.json,
+                args.no_interactive,
+            ),
+            _ => panic!("Expected Cost command"),
+        };
+        let expected = (None, false, None, false, false, false);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_cost_with_period_and_flags() {
+        let fixture = Cli::parse_from([
+            "forge",
+            "cost",
+            "90d",
+            "--workspace",
+            "--porcelain",
+            "--json",
+            "--no-interactive",
+        ]);
+        let actual = match fixture.subcommands {
+            Some(TopLevelCommand::Cost(args)) => (
+                args.period,
+                args.workspace,
+                args.porcelain,
+                args.json,
+                args.no_interactive,
+            ),
+            _ => panic!("Expected Cost command"),
+        };
+        let expected = (Some("90d".to_string()), true, true, true, true);
+        assert_eq!(actual, expected);
     }
 }

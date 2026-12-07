@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use forge_app::ConversationService;
-use forge_app::domain::{Conversation, ConversationId};
+use forge_app::domain::{Conversation, ConversationId, ConversationUsageRecord};
 use forge_domain::ConversationRepository;
 
 /// Service for managing conversations, including creation, retrieval, and
@@ -64,6 +65,16 @@ impl<S: ConversationRepository> ConversationService for ForgeConversationService
     async fn delete_conversation(&self, conversation_id: &ConversationId) -> Result<()> {
         self.conversation_repository
             .delete_conversation(conversation_id)
+            .await
+    }
+
+    async fn get_usage_records(
+        &self,
+        since: Option<DateTime<Utc>>,
+        current_workspace_only: bool,
+    ) -> Result<Vec<ConversationUsageRecord>> {
+        self.conversation_repository
+            .get_usage_records(since, current_workspace_only)
             .await
     }
 }

@@ -2,6 +2,7 @@ pub mod banner;
 mod cli;
 mod completer;
 mod conversation_selector;
+mod cost_display;
 mod display_constants;
 mod editor;
 mod error;
@@ -29,7 +30,7 @@ mod update;
 
 use std::sync::LazyLock;
 
-pub use cli::{Cli, ListCommand, ListCommandGroup, TopLevelCommand};
+pub use cli::{Cli, CostArgs, ListCommand, ListCommandGroup, TopLevelCommand};
 pub use sandbox::Sandbox;
 pub use title_display::*;
 pub use ui::UI;

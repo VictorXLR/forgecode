@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -10,8 +11,9 @@ use console::style;
 use convert_case::{Case, Casing};
 use forge_api::{
     API, AgentId, AnyProvider, ApiKeyRequest, AuthContextRequest, AuthContextResponse, ChatRequest,
-    ChatResponse, CodeRequest, ConfigOperation, Conversation, ConversationId, DeviceCodeRequest,
-    Event, InterruptionReason, ModelId, Provider, ProviderId, TextMessage, UserPrompt,
+    ChatResponse, CodeRequest, ConfigOperation, Conversation, ConversationId, CostPeriod,
+    DeviceCodeRequest, Event, InterruptionReason, ModelId, Provider, ProviderId, TextMessage,
+    UserPrompt,
 };
 use forge_app::utils::{format_display_path, truncate_key};
 use forge_app::{CommitResult, ToolResolver};
@@ -35,6 +37,10 @@ use crate::cli::{
     TopLevelCommand,
 };
 use crate::conversation_selector::ConversationSelector;
+use crate::cost_display::{
+    ActiveSessionSnapshot, format_cost_json, format_cost_porcelain, format_cost_report,
+    select_cost_report,
+};
 use crate::display_constants::{CommandType, headers, markers, status};
 use crate::editor::ReadLineError;
 use crate::error::UIError;
@@ -686,6 +692,18 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                 self.init_state(false).await?;
 
                 self.on_info(porcelain, conversation_id).await?;
+                return Ok(());
+            }
+            TopLevelCommand::Cost(args) => {
+                self.on_cost(
+                    args.period,
+                    args.workspace,
+                    args.conversation_id,
+                    args.porcelain,
+                    args.json,
+                    args.no_interactive,
+                )
+                .await?;
                 return Ok(());
             }
             TopLevelCommand::Banner => {
@@ -2243,6 +2261,17 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
             }
             AppCommand::Usage => {
                 self.on_usage().await?;
+            }
+            AppCommand::Cost { period, workspace, json, no_interactive } => {
+                self.on_cost(
+                    period,
+                    workspace,
+                    self.state.conversation_id,
+                    false,
+                    json,
+                    no_interactive,
+                )
+                .await?;
             }
             AppCommand::Message(ref content) => {
                 self.spinner.start(None)?;
@@ -4493,6 +4522,90 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
         Ok(())
     }
 
+    async fn on_cost(
+        &mut self,
+        period: Option<String>,
+        workspace_only: bool,
+        conversation_id: Option<ConversationId>,
+        porcelain: bool,
+        json: bool,
+        no_interactive: bool,
+    ) -> anyhow::Result<()> {
+        let focused_period = match period {
+            Some(ref raw) => CostPeriod::parse(raw).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid cost period '{raw}'. Expected one of: 24h, 7d, 30d, 90d, month, all"
+                )
+            })?,
+            None => CostPeriod::Last30Days,
+        };
+
+        let show_spinner = !porcelain && !json;
+        let use_interactive = show_spinner
+            && !no_interactive
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal();
+
+        if show_spinner {
+            self.spinner.start(Some("Calculating Spend"))?;
+        }
+
+        let active_session = if show_spinner {
+            if let Some(cid) = &conversation_id {
+                self.api
+                    .conversation(cid)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|conv| ActiveSessionSnapshot::from_conversation(&conv))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if use_interactive {
+            let reports_result = self.api.get_all_cost_reports(workspace_only).await;
+            self.spinner.stop(None)?;
+            let reports = reports_result?;
+
+            let session_clone = active_session.clone();
+            let selected = tokio::task::spawn_blocking(move || {
+                select_cost_report(
+                    &reports,
+                    focused_period,
+                    session_clone.as_ref(),
+                    workspace_only,
+                )
+            })
+            .await??;
+
+            if let Some(report) = selected {
+                self.writeln(format_cost_report(&report, active_session.as_ref()))?;
+            }
+            return Ok(());
+        }
+
+        let report_result = self
+            .api
+            .get_cost_report(focused_period, workspace_only)
+            .await;
+        if show_spinner {
+            self.spinner.stop(None)?;
+        }
+        let report = report_result?;
+
+        if json {
+            self.writeln(format_cost_json(&report)?)?;
+        } else if porcelain {
+            self.writeln(format_cost_porcelain(&report))?;
+        } else {
+            self.writeln(format_cost_report(&report, active_session.as_ref()))?;
+        }
+        Ok(())
+    }
     fn trace_user(&self) {
         let api = self.api.clone();
         // NOTE: Spawning required so that we don't block the user while

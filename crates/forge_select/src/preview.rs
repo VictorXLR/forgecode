@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Write};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -225,6 +225,10 @@ pub struct SelectUiOptions {
     pub mode: SelectMode,
     /// Optional shell command used to render the selected row preview.
     pub preview: Option<String>,
+    /// Optional in-memory previews keyed by row `raw` value. When a selected
+    /// row has an entry here, it is rendered immediately without spawning a
+    /// shell command.
+    pub previews: BTreeMap<String, String>,
     /// Preview pane layout.
     pub preview_layout: PreviewLayout,
     /// Optional raw value to focus initially.
@@ -241,6 +245,7 @@ impl SelectUiOptions {
             header_lines: 0,
             mode: SelectMode::Single,
             preview: None,
+            previews: BTreeMap::new(),
             preview_layout: PreviewLayout::default(),
             initial_raw: None,
         }
@@ -294,6 +299,7 @@ fn run_select_ui_values(options: SelectUiOptions) -> anyhow::Result<Option<Vec<S
         header_lines,
         mode,
         preview,
+        previews,
         preview_layout,
         initial_raw,
     } = options;
@@ -325,13 +331,14 @@ fn run_select_ui_values(options: SelectUiOptions) -> anyhow::Result<Option<Vec<S
     let mut stderr = io::BufWriter::new(io::stderr());
     let prompt = prompt.unwrap_or_else(|| "❯ ".to_string());
     let preview_command = preview.unwrap_or_default();
+    let has_preview = !preview_command.is_empty() || !previews.is_empty();
     let initial_matched_rows = matched_rows(&matcher);
-    // When a preview command is present, reserve the maximum available viewport
-    // height upfront. Without this, the initial reservation (calculated with
-    // zero preview lines) is too small: once a preview renders it consumes the
-    // configured percentage of the reserved space and leaves only 1–2 rows for
-    // the list, even when many items match.
-    let initial_desired_height = if !preview_command.is_empty() {
+    // When a preview command or static preview map is present, reserve the
+    // maximum available viewport height upfront. Without this, the initial
+    // reservation (calculated with zero preview lines) is too small: once a
+    // preview renders it consumes the configured percentage of the reserved
+    // space and leaves only 1–2 rows for the list, even when many items match.
+    let initial_desired_height = if has_preview {
         u16::MAX
     } else {
         desired_select_viewport_height(
@@ -399,18 +406,14 @@ fn run_select_ui_values(options: SelectUiOptions) -> anyhow::Result<Option<Vec<S
             .unwrap_or_default();
         if preview_key != last_preview_key {
             preview_cache = selected_row
-                .map(|row| render_preview(&preview_command, row))
+                .map(|row| resolve_row_preview(&previews, &preview_command, row))
                 .unwrap_or_else(|| "No matches".to_string());
             preview_scroll_offset = 0;
             last_preview_key = preview_key;
             needs_render = true;
         }
 
-        let rendered_preview = if preview_command.is_empty() {
-            ""
-        } else {
-            &preview_cache
-        };
+        let rendered_preview = if has_preview { &preview_cache } else { "" };
 
         if needs_render {
             draw_preview_ui(
@@ -448,7 +451,7 @@ fn run_select_ui_values(options: SelectUiOptions) -> anyhow::Result<Option<Vec<S
                         &mut query,
                         matched_rows.len(),
                         &mut selected_index,
-                        !preview_command.is_empty(),
+                        has_preview,
                     ) {
                         PickerAction::Continue => {
                             needs_render = true;
@@ -537,7 +540,7 @@ fn run_select_ui_values(options: SelectUiOptions) -> anyhow::Result<Option<Vec<S
                     }
                 }
                 Event::Mouse(mouse) => {
-                    if !preview_command.is_empty()
+                    if has_preview
                         && mouse_over_preview(
                             mouse.column,
                             mouse.row,
@@ -583,7 +586,7 @@ fn run_select_ui_values(options: SelectUiOptions) -> anyhow::Result<Option<Vec<S
             }
         }
 
-        if !preview_command.is_empty() {
+        if has_preview {
             let clamped_offset = preview_scroll_offset.min(max_preview_scroll_offset(
                 &preview_cache,
                 header_rows.len(),
@@ -725,9 +728,29 @@ fn max_preview_scroll_offset(
     layout: PreviewLayout,
     reserved_height: u16,
 ) -> usize {
-    preview.lines().count().saturating_sub(
+    let preview_width = preview_content_width(layout);
+    let line_count = if preview_width > 0 {
+        wrap_preview_lines(preview, preview_width).len()
+    } else {
+        preview.lines().count()
+    };
+    line_count.saturating_sub(
         preview_content_height(header_rows, matched_rows, preview, layout, reserved_height).max(1),
     )
+}
+
+fn preview_content_width(layout: PreviewLayout) -> usize {
+    let Ok((width, _)) = terminal::size() else {
+        return 0;
+    };
+    let width = width.max(20);
+    match layout.placement {
+        PreviewPlacement::Right => {
+            let preview_width = ((width as u32 * layout.percent as u32) / 100) as u16;
+            preview_width.clamp(10, width.saturating_sub(10)) as usize
+        }
+        PreviewPlacement::Bottom => width.saturating_sub(4).max(1) as usize,
+    }
 }
 
 fn bottom_preview_height(height: u16, body_height: u16, percent: u16) -> u16 {
@@ -814,6 +837,17 @@ fn matched_rows(matcher: &Nucleo<SelectRow>) -> Vec<&SelectRow> {
         .matched_items(..)
         .map(|item| item.data)
         .collect()
+}
+
+fn resolve_row_preview(
+    previews: &BTreeMap<String, String>,
+    command: &str,
+    row: &SelectRow,
+) -> String {
+    if let Some(inline) = previews.get(&row.raw) {
+        return inline.clone();
+    }
+    render_preview(command, row)
 }
 
 fn render_preview(command: &str, row: &SelectRow) -> String {
@@ -1370,6 +1404,27 @@ mod tests {
         let fixture = (28, 28, 50);
         let actual = bottom_preview_height(fixture.0, fixture.1, fixture.2);
         let expected = 20;
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_resolve_row_preview_prefers_inline_previews() {
+        let mut previews = BTreeMap::new();
+        previews.insert("7d".to_string(), "Weekly spend breakdown".to_string());
+        let row = SelectRow::new("7d", "Last 7 Days");
+
+        let actual = resolve_row_preview(&previews, "echo fallback", &row);
+        let expected = "Weekly spend breakdown".to_string();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_resolve_row_preview_returns_empty_when_missing_and_no_command() {
+        let previews = BTreeMap::new();
+        let row = SelectRow::new("7d", "Last 7 Days");
+
+        let actual = resolve_row_preview(&previews, "", &row);
+        let expected = String::new();
         assert_eq!(actual, expected);
     }
 }

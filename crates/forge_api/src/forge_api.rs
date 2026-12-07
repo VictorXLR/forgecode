@@ -184,6 +184,42 @@ impl<
             .unwrap_or_default())
     }
 
+    async fn get_cost_report(
+        &self,
+        period: CostPeriod,
+        workspace_only: bool,
+    ) -> anyhow::Result<CostReport> {
+        let now = chrono::Utc::now();
+        let tz_offset_secs = chrono::Local::now().offset().local_minus_utc();
+        let since = period.required_history_since(now, tz_offset_secs);
+        let records = self
+            .services
+            .get_usage_records(since, workspace_only)
+            .await?;
+        Ok(CostReport::build(
+            &records,
+            now,
+            tz_offset_secs,
+            period,
+            workspace_only,
+        ))
+    }
+
+    async fn get_all_cost_reports(&self, workspace_only: bool) -> anyhow::Result<Vec<CostReport>> {
+        let now = chrono::Utc::now();
+        let tz_offset_secs = chrono::Local::now().offset().local_minus_utc();
+        let records = self
+            .services
+            .get_usage_records(None, workspace_only)
+            .await?;
+        Ok(CostReport::build_all(
+            &records,
+            now,
+            tz_offset_secs,
+            workspace_only,
+        ))
+    }
+
     async fn last_conversation(&self) -> anyhow::Result<Option<Conversation>> {
         self.services.last_conversation().await
     }

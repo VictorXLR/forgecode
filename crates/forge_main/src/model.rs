@@ -599,6 +599,11 @@ pub enum AppCommand {
         /// Output the spend report as JSON
         #[arg(long)]
         json: bool,
+
+        /// Print the static spend dashboard without launching the interactive
+        /// navigator
+        #[arg(long)]
+        no_interactive: bool,
     },
 
     /// Exit the application without any further action.
@@ -1729,18 +1734,24 @@ mod tests {
     fn test_parse_cost_default() {
         let fixture = ForgeCommandManager::default();
         let actual = fixture.parse(":cost").unwrap();
-        let expected = AppCommand::Cost { period: None, workspace: false, json: false };
+        let expected = AppCommand::Cost {
+            period: None,
+            workspace: false,
+            json: false,
+            no_interactive: false,
+        };
         assert_eq!(actual, expected);
     }
 
     #[test]
     fn test_parse_cost_with_period_and_flags() {
         let fixture = ForgeCommandManager::default();
-        let actual = fixture.parse(":cost 7d -w").unwrap();
+        let actual = fixture.parse(":cost 7d -w --no-interactive").unwrap();
         let expected = AppCommand::Cost {
             period: Some("7d".to_string()),
             workspace: true,
             json: false,
+            no_interactive: true,
         };
         assert_eq!(actual, expected);
     }
@@ -1753,6 +1764,7 @@ mod tests {
             period: Some("month".to_string()),
             workspace: true,
             json: true,
+            no_interactive: false,
         };
         assert_eq!(actual, expected);
     }

@@ -41,18 +41,32 @@ function _forge_action_info() {
     fi
 }
 
-# Action handler: Show estimated spend across time windows
+# Action handler: Show estimated spend across time windows (navigable picker by default)
 function _forge_action_cost() {
     local input_text="$1"
     echo
     local -a args
+    local non_interactive="false"
     if [[ -n "$input_text" ]]; then
         args=(${(z)input_text})
+        local arg
+        for arg in "${args[@]}"; do
+            if [[ "$arg" == "--porcelain" || "$arg" == "--json" || "$arg" == "--no-interactive" ]]; then
+                non_interactive="true"
+                break
+            fi
+        done
     fi
+    local -a cmd_args=(cost)
     if [[ -n "$_FORGE_CONVERSATION_ID" ]]; then
-        _forge_exec cost --cid "$_FORGE_CONVERSATION_ID" "${args[@]}"
+        cmd_args+=(--cid "$_FORGE_CONVERSATION_ID")
+    fi
+    cmd_args+=("${args[@]}")
+
+    if [[ "$non_interactive" == "true" ]]; then
+        _forge_exec "${cmd_args[@]}"
     else
-        _forge_exec cost "${args[@]}"
+        _forge_exec_interactive "${cmd_args[@]}" 2>/dev/tty
     fi
 }
 

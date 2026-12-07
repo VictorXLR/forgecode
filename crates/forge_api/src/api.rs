@@ -78,6 +78,15 @@ pub trait API: Sync + Send {
     async fn get_cost_report(&self, period: CostPeriod, workspace_only: bool)
     -> Result<CostReport>;
 
+    /// Builds estimated spend reports for all six time windows (`24h`, `7d`,
+    /// `30d`, `90d`, `month`, `all`) in a single query for instant interactive
+    /// navigation.
+    ///
+    /// # Arguments
+    /// * `workspace_only` - When true, restricts aggregation to the active
+    ///   workspace
+    async fn get_all_cost_reports(&self, workspace_only: bool) -> Result<Vec<CostReport>>;
+
     /// Finds the last active conversation for the current workspace
     async fn last_conversation(&self) -> Result<Option<Conversation>>;
 

@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -38,6 +39,7 @@ use crate::cli::{
 use crate::conversation_selector::ConversationSelector;
 use crate::cost_display::{
     ActiveSessionSnapshot, format_cost_json, format_cost_porcelain, format_cost_report,
+    select_cost_report,
 };
 use crate::display_constants::{CommandType, headers, markers, status};
 use crate::editor::ReadLineError;
@@ -699,6 +701,7 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                     args.conversation_id,
                     args.porcelain,
                     args.json,
+                    args.no_interactive,
                 )
                 .await?;
                 return Ok(());
@@ -2259,9 +2262,16 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
             AppCommand::Usage => {
                 self.on_usage().await?;
             }
-            AppCommand::Cost { period, workspace, json } => {
-                self.on_cost(period, workspace, self.state.conversation_id, false, json)
-                    .await?;
+            AppCommand::Cost { period, workspace, json, no_interactive } => {
+                self.on_cost(
+                    period,
+                    workspace,
+                    self.state.conversation_id,
+                    false,
+                    json,
+                    no_interactive,
+                )
+                .await?;
             }
             AppCommand::Message(ref content) => {
                 self.spinner.start(None)?;
@@ -4519,6 +4529,7 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
         conversation_id: Option<ConversationId>,
         porcelain: bool,
         json: bool,
+        no_interactive: bool,
     ) -> anyhow::Result<()> {
         let focused_period = match period {
             Some(ref raw) => CostPeriod::parse(raw).ok_or_else(|| {
@@ -4530,23 +4541,15 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
         };
 
         let show_spinner = !porcelain && !json;
+        let use_interactive = show_spinner
+            && !no_interactive
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+            && std::io::stderr().is_terminal();
+
         if show_spinner {
             self.spinner.start(Some("Calculating Spend"))?;
         }
-
-        let report_result = self
-            .api
-            .get_cost_report(focused_period, workspace_only)
-            .await;
-        let report = match report_result {
-            Ok(report) => report,
-            Err(err) => {
-                if show_spinner {
-                    self.spinner.stop(None)?;
-                }
-                return Err(err);
-            }
-        };
 
         let active_session = if show_spinner {
             if let Some(cid) = &conversation_id {
@@ -4563,9 +4566,36 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
             None
         };
 
+        if use_interactive {
+            let reports_result = self.api.get_all_cost_reports(workspace_only).await;
+            self.spinner.stop(None)?;
+            let reports = reports_result?;
+
+            let session_clone = active_session.clone();
+            let selected = tokio::task::spawn_blocking(move || {
+                select_cost_report(
+                    &reports,
+                    focused_period,
+                    session_clone.as_ref(),
+                    workspace_only,
+                )
+            })
+            .await??;
+
+            if let Some(report) = selected {
+                self.writeln(format_cost_report(&report, active_session.as_ref()))?;
+            }
+            return Ok(());
+        }
+
+        let report_result = self
+            .api
+            .get_cost_report(focused_period, workspace_only)
+            .await;
         if show_spinner {
             self.spinner.stop(None)?;
         }
+        let report = report_result?;
 
         if json {
             self.writeln(format_cost_json(&report)?)?;
@@ -4574,10 +4604,8 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
         } else {
             self.writeln(format_cost_report(&report, active_session.as_ref()))?;
         }
-
         Ok(())
     }
-
     fn trace_user(&self) {
         let api = self.api.clone();
         // NOTE: Spawning required so that we don't block the user while

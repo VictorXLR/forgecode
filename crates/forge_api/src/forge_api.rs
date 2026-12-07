@@ -205,6 +205,21 @@ impl<
         ))
     }
 
+    async fn get_all_cost_reports(&self, workspace_only: bool) -> anyhow::Result<Vec<CostReport>> {
+        let now = chrono::Utc::now();
+        let tz_offset_secs = chrono::Local::now().offset().local_minus_utc();
+        let records = self
+            .services
+            .get_usage_records(None, workspace_only)
+            .await?;
+        Ok(CostReport::build_all(
+            &records,
+            now,
+            tz_offset_secs,
+            workspace_only,
+        ))
+    }
+
     async fn last_conversation(&self) -> anyhow::Result<Option<Conversation>> {
         self.services.last_conversation().await
     }

@@ -1,9 +1,12 @@
+use std::collections::BTreeMap;
+
 use chrono::{Local, Utc};
 use colored::Colorize;
 use forge_api::{
     Conversation, ConversationUsageRecord, CostPeriod, CostReport, CostSource, DailySpendPoint,
     ModelCostBreakdown, Usage,
 };
+use forge_select::{ForgeWidget, PreviewLayout, PreviewPlacement, SelectRow};
 
 use crate::info::Info;
 use crate::porcelain::Porcelain;
@@ -153,6 +156,254 @@ pub fn format_cost_porcelain(report: &CostReport) -> String {
 /// Returns an error if JSON serialization fails.
 pub fn format_cost_json(report: &CostReport) -> anyhow::Result<String> {
     Ok(serde_json::to_string_pretty(report)?)
+}
+
+/// Launches the interactive navigable `:cost` explorer styled consistently with
+/// `:provider`, `:model`, and `:conversation`.
+///
+/// Displays all six time windows (`24h`, `7d`, `30d`, `90d`, `This Month`,
+/// `All Time`) in a fuzzy-filterable tabular list with a live bordered preview
+/// pane below showing daily spend trends, model breakdown, cache efficiency,
+/// and top sessions for whichever window is highlighted.
+///
+/// Returns `Ok(Some(report))` when the user presses `Enter` to print/pin a
+/// window's full report, or `Ok(None)` when dismissed with `Esc`/`Ctrl+C`.
+///
+/// # Arguments
+///
+/// * `reports` - Pre-aggregated `CostReport` for each navigable window.
+/// * `initial_period` - Period highlighted initially when opening the view.
+/// * `active_session` - Optional active conversation snapshot shown in the
+///   preview header.
+/// * `workspace_scoped` - Whether spend is scoped to the current workspace.
+///
+/// # Errors
+///
+/// Returns an error if terminal setup or picker rendering fails.
+pub fn select_cost_report(
+    reports: &[CostReport],
+    initial_period: CostPeriod,
+    active_session: Option<&ActiveSessionSnapshot>,
+    workspace_scoped: bool,
+) -> anyhow::Result<Option<CostReport>> {
+    if reports.is_empty() {
+        return Ok(None);
+    }
+
+    let (rows, previews) = build_cost_picker_data(reports, active_session);
+    if rows.len() <= 1 {
+        return Ok(None);
+    }
+
+    let prompt = if workspace_scoped {
+        "Cost (Workspace) ❯ "
+    } else {
+        "Cost ❯ "
+    };
+
+    let selected = ForgeWidget::select_rows(prompt, rows)
+        .header_lines(1_usize)
+        .initial_raw(Some(initial_period.key().to_string()))
+        .previews(previews)
+        .preview_layout(PreviewLayout { placement: PreviewPlacement::Bottom, percent: 72 })
+        .prompt()?;
+
+    Ok(selected.and_then(|row| {
+        reports
+            .iter()
+            .find(|report| report.focused_period.key() == row.raw)
+            .cloned()
+    }))
+}
+
+/// Builds the tabular `SelectRow` list and in-memory preview map powering the
+/// navigable `:cost` view.
+///
+/// # Arguments
+///
+/// * `reports` - One `CostReport` per navigable time window.
+/// * `active_session` - Optional current interactive session snapshot.
+pub fn build_cost_picker_data(
+    reports: &[CostReport],
+    active_session: Option<&ActiveSessionSnapshot>,
+) -> (Vec<SelectRow>, BTreeMap<String, String>) {
+    let mut info = Info::new();
+    for report in reports {
+        let w = &report.focused;
+        let tokens_pair = format!(
+            "{}/{}",
+            format_tokens(w.prompt_tokens),
+            format_tokens(w.completion_tokens)
+        );
+        let cache = if w.prompt_tokens > 0 {
+            format!("{:.1}%", w.cache_hit_rate)
+        } else {
+            "—".to_string()
+        };
+        info = info
+            .add_title(w.period.key())
+            .add_key_value("Window", &w.label)
+            .add_key_value("Est. Spend", format_usd(w.total_cost))
+            .add_key_value("Trend", format_trend_plain(w.delta_percent))
+            .add_key_value("Daily Avg", format!("{}/d", format_usd(w.daily_avg_cost)))
+            .add_key_value("Tokens (In/Out)", tokens_pair)
+            .add_key_value("Cached", cache)
+            .add_key_value("Sessions", format_count(w.sessions as u64))
+            .add_key_value("Turns", format_count(w.turns as u64));
+    }
+
+    let porcelain = Porcelain::from(&info)
+        .drop_col(0)
+        .uppercase_headers()
+        .to_string();
+    let lines: Vec<&str> = porcelain.lines().collect();
+    if lines.is_empty() {
+        return (Vec::new(), BTreeMap::new());
+    }
+
+    let mut rows = Vec::with_capacity(lines.len());
+    rows.push(SelectRow::header(lines[0].to_string()));
+
+    let mut previews = BTreeMap::new();
+    for (index, line) in lines.iter().skip(1).enumerate() {
+        let Some(report) = reports.get(index) else {
+            continue;
+        };
+        let key = report.focused_period.key().to_string();
+        let model_terms = report
+            .by_model
+            .iter()
+            .take(5)
+            .map(|m| m.model.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let search = format!(
+            "{} {} {}",
+            report.focused_period.search_terms(),
+            line,
+            model_terms
+        );
+        rows.push(SelectRow::new(key.clone(), (*line).to_string()).search(search));
+        previews.insert(key, format_cost_preview(report, active_session));
+    }
+
+    (rows, previews)
+}
+
+/// Formats the detailed preview pane content for a single highlighted window
+/// in the interactive `:cost` navigator.
+///
+/// # Arguments
+///
+/// * `report` - Spend report focused on the highlighted time window.
+/// * `active_session` - Optional active interactive session snapshot.
+pub fn format_cost_preview(
+    report: &CostReport,
+    active_session: Option<&ActiveSessionSnapshot>,
+) -> String {
+    let mut out = String::new();
+    let f = &report.focused;
+
+    let scope_badge = if report.workspace_scoped {
+        "Current Workspace".yellow().bold().to_string()
+    } else {
+        "All Workspaces".cyan().bold().to_string()
+    };
+
+    let trend = format_trend(f.delta_percent);
+    out.push_str(&format!(
+        "{}  {}  {}  {}  {} {}  {}  {}  {}  {}\n",
+        f.label.to_uppercase().bold().white(),
+        "·".dimmed(),
+        scope_badge,
+        "·".dimmed(),
+        format_usd(f.total_cost).cyan().bold(),
+        trend.trim(),
+        "·".dimmed(),
+        format!("{}/day", format_usd(f.daily_avg_cost)).white(),
+        "·".dimmed(),
+        format!(
+            "{} {}, {} {}",
+            format_count(f.sessions as u64),
+            if f.sessions == 1 { "session" } else { "sessions" },
+            format_count(f.turns as u64),
+            if f.turns == 1 { "turn" } else { "turns" }
+        )
+        .dimmed(),
+    ));
+
+    let proj = &report.projection;
+    out.push_str(&format!(
+        "{} {}  {}  {} {} {}\n",
+        "Month Pace:".dimmed(),
+        format!("{}/day", format_usd(proj.daily_pace)).white().bold(),
+        "·".dimmed(),
+        format!("Projected {}:", proj.month_label).dimmed(),
+        format!("~{}", format_usd(proj.projected_month_total))
+            .green()
+            .bold(),
+        format!("(day {}/{})", proj.days_elapsed, proj.days_in_month).dimmed(),
+    ));
+
+    if let Some(session) = active_session {
+        let prompt = *session.usage.prompt_tokens as u64;
+        let cached = (*session.usage.cached_tokens as u64).min(prompt);
+        let completion = *session.usage.completion_tokens as u64;
+        let total = prompt.saturating_add(completion);
+        let cache_pct = if prompt > 0 {
+            (cached as f64 / prompt as f64) * 100.0
+        } else {
+            0.0
+        };
+        out.push_str(&format!(
+            "{} {} {}  {}  {} tokens  {}  {:.1}% cached\n",
+            "Active Session:".dimmed(),
+            format_usd(session.estimated_cost).cyan().bold(),
+            format!("({})", session.cost_source.label()).dimmed(),
+            "·".dimmed(),
+            format_tokens(total).white(),
+            "·".dimmed(),
+            cache_pct,
+        ));
+    }
+
+    out.push_str(&format!(
+        "{}\n\n",
+        "↑/↓ switch window · type to filter · Shift+↑/↓ scroll · Enter print report · Esc close"
+            .dimmed()
+    ));
+
+    if f.turns == 0 {
+        let scope_msg = if report.workspace_scoped {
+            "in the current workspace"
+        } else {
+            "across your workspaces"
+        };
+        out.push_str(&format!(
+            "  {}\n",
+            format!("No recorded LLM usage in {} {scope_msg} yet.", f.label).dimmed()
+        ));
+        return out;
+    }
+
+    out.push_str(&render_daily_activity(report));
+    out.push('\n');
+
+    if !report.by_model.is_empty() {
+        out.push_str(&render_model_breakdown(report));
+        out.push('\n');
+    }
+
+    out.push_str(&render_efficiency_summary(report));
+    out.push('\n');
+
+    if !report.top_sessions.is_empty() {
+        out.push_str(&render_top_sessions(report));
+        out.push('\n');
+    }
+
+    out.push_str(&render_footer(report));
+    out
 }
 
 fn render_header_box(
@@ -746,6 +997,25 @@ fn format_usd_colored(amount: f64, highlight: bool) -> String {
     }
 }
 
+fn format_trend_plain(delta: Option<f64>) -> String {
+    match delta {
+        Some(pct) if pct.is_finite() => {
+            if pct.abs() < 0.5 {
+                "0%".to_string()
+            } else if pct > 999.0 {
+                "↑>999%".to_string()
+            } else if pct > 0.0 {
+                format!("↑{:.0}%", pct)
+            } else if pct < -999.0 {
+                "↓>999%".to_string()
+            } else {
+                format!("↓{:.0}%", pct.abs())
+            }
+        }
+        _ => "—".to_string(),
+    }
+}
+
 fn format_trend(delta: Option<f64>) -> String {
     match delta {
         Some(pct) if pct.is_finite() => {
@@ -976,5 +1246,61 @@ mod tests {
 
         assert_eq!(parsed["windows"].as_array().map(Vec::len), Some(5));
         assert_eq!(parsed["focused_period"], "last30_days");
+    }
+
+    #[test]
+    fn test_build_cost_picker_data_creates_header_rows_and_previews() {
+        let now = Utc::now();
+        let records = vec![ConversationUsageRecord {
+            id: forge_api::ConversationId::generate(),
+            title: Some("Refactor parser".to_string()),
+            created_at: now - chrono::Duration::hours(2),
+            timestamp: now - chrono::Duration::hours(2),
+            turns: vec![forge_api::TurnUsage {
+                model: Some("anthropic/claude-sonnet-4".to_string()),
+                prompt_tokens: 100_000,
+                cached_tokens: 60_000,
+                completion_tokens: 5_000,
+                reported_cost: Some(0.25),
+            }],
+        }];
+        let reports = CostReport::build_all(&records, now, 0, false);
+
+        let (rows, previews) = build_cost_picker_data(&reports, None);
+
+        // 1 header row + 6 window rows
+        assert_eq!(rows.len(), 7);
+        assert!(rows[0].display.contains("WINDOW"));
+        assert!(rows[0].display.contains("EST. SPEND"));
+        assert!(rows[0].display.contains("TREND"));
+
+        let raws: Vec<&str> = rows.iter().skip(1).map(|r| r.raw.as_str()).collect();
+        assert_eq!(raws, vec!["24h", "7d", "30d", "90d", "month", "all"]);
+
+        // Search terms include period aliases and model names
+        assert!(rows[1].search.contains("today"));
+        assert!(rows[1].search.contains("claude-sonnet-4"));
+        assert!(rows[2].search.contains("week"));
+        assert!(rows[5].search.contains("mtd"));
+
+        // Every selectable row has a pre-rendered preview
+        assert_eq!(previews.len(), 6);
+        let preview_30d = console::strip_ansi_codes(&previews["30d"]).to_string();
+        assert!(preview_30d.contains("LAST 30 DAYS"));
+        assert!(preview_30d.contains("DAILY SPEND TREND"));
+        assert!(preview_30d.contains("SPEND BY MODEL"));
+        assert!(preview_30d.contains("claude-sonnet-4"));
+        assert!(preview_30d.contains("Refactor parser"));
+    }
+
+    #[test]
+    fn test_format_cost_preview_empty_window() {
+        let now = Utc::now();
+        let report = CostReport::build(&[], now, 0, CostPeriod::Last24Hours, true);
+        let rendered = console::strip_ansi_codes(&format_cost_preview(&report, None)).to_string();
+
+        assert!(rendered.contains("LAST 24 HOURS"));
+        assert!(rendered.contains("Current Workspace"));
+        assert!(rendered.contains("No recorded LLM usage in Last 24 Hours in the current workspace yet."));
     }
 }

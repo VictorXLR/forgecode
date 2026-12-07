@@ -57,6 +57,43 @@ impl CostPeriod {
         ]
     }
 
+    /// Returns all six supported windows including `AllTime`, in display order.
+    pub fn all_windows() -> [Self; 6] {
+        [
+            Self::Last24Hours,
+            Self::Last7Days,
+            Self::Last30Days,
+            Self::Last90Days,
+            Self::CurrentMonth,
+            Self::AllTime,
+        ]
+    }
+
+    /// Returns the canonical lowercase key for this period (`24h`, `7d`, `30d`,
+    /// `90d`, `month`, `all`).
+    pub fn key(&self) -> &'static str {
+        match self {
+            Self::Last24Hours => "24h",
+            Self::Last7Days => "7d",
+            Self::Last30Days => "30d",
+            Self::Last90Days => "90d",
+            Self::CurrentMonth => "month",
+            Self::AllTime => "all",
+        }
+    }
+
+    /// Returns space-separated aliases indexed for interactive fuzzy search.
+    pub fn search_terms(&self) -> &'static str {
+        match self {
+            Self::Last24Hours => "24h 24hr 1d today day last 24 hours",
+            Self::Last7Days => "7d 7days week 1w last 7 days",
+            Self::Last30Days => "30d 30days last 30 days",
+            Self::Last90Days => "90d 90days quarter 3m last 90 days",
+            Self::CurrentMonth => "month mtd this-month monthly mo",
+            Self::AllTime => "all all-time total lifetime",
+        }
+    }
+
     /// Returns a human-readable label for this window.
     pub fn label(&self) -> &'static str {
         match self {
@@ -880,6 +917,29 @@ impl CostReport {
             by_model,
             top_sessions,
         }
+    }
+
+    /// Builds a `CostReport` for every supported period (`24h`, `7d`, `30d`,
+    /// `90d`, `month`, `all`) from a single loaded record slice so interactive
+    /// views can switch windows instantaneously.
+    ///
+    /// # Arguments
+    ///
+    /// * `records` - Conversation usage records loaded from persistence.
+    /// * `now` - Reference UTC timestamp for window boundaries.
+    /// * `tz_offset_secs` - Local timezone offset in seconds east of UTC.
+    /// * `workspace_scoped` - Whether records were filtered to the current
+    ///   workspace.
+    pub fn build_all(
+        records: &[ConversationUsageRecord],
+        now: DateTime<Utc>,
+        tz_offset_secs: i32,
+        workspace_scoped: bool,
+    ) -> Vec<Self> {
+        CostPeriod::all_windows()
+            .into_iter()
+            .map(|period| Self::build(records, now, tz_offset_secs, period, workspace_scoped))
+            .collect()
     }
 }
 

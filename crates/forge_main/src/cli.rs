@@ -960,6 +960,11 @@ pub struct CostArgs {
     /// Output in structured JSON format.
     #[arg(long)]
     pub json: bool,
+
+    /// Print the static spend dashboard without launching the interactive
+    /// navigator.
+    #[arg(long)]
+    pub no_interactive: bool,
 }
 
 /// Update command arguments.
@@ -2089,10 +2094,11 @@ mod tests {
                 args.conversation_id,
                 args.porcelain,
                 args.json,
+                args.no_interactive,
             ),
             _ => panic!("Expected Cost command"),
         };
-        let expected = (None, false, None, false, false);
+        let expected = (None, false, None, false, false, false);
         assert_eq!(actual, expected);
     }
 
@@ -2105,14 +2111,19 @@ mod tests {
             "--workspace",
             "--porcelain",
             "--json",
+            "--no-interactive",
         ]);
         let actual = match fixture.subcommands {
-            Some(TopLevelCommand::Cost(args)) => {
-                (args.period, args.workspace, args.porcelain, args.json)
-            }
+            Some(TopLevelCommand::Cost(args)) => (
+                args.period,
+                args.workspace,
+                args.porcelain,
+                args.json,
+                args.no_interactive,
+            ),
             _ => panic!("Expected Cost command"),
         };
-        let expected = (Some("90d".to_string()), true, true, true);
+        let expected = (Some("90d".to_string()), true, true, true, true);
         assert_eq!(actual, expected);
     }
 }

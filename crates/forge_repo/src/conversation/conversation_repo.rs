@@ -1,9 +1,12 @@
 use std::sync::Arc;
 
+use chrono::{DateTime, Utc};
 use diesel::prelude::*;
-use forge_domain::{Conversation, ConversationId, ConversationRepository, WorkspaceHash};
+use forge_domain::{
+    Conversation, ConversationId, ConversationRepository, ConversationUsageRecord, WorkspaceHash,
+};
 
-use crate::conversation::conversation_record::ConversationRecord;
+use crate::conversation::conversation_record::{ConversationRecord, ConversationUsageRow};
 use crate::database::schema::conversations;
 use crate::database::{DatabasePool, PooledSqliteConnection};
 
@@ -142,6 +145,49 @@ impl ConversationRepository for ConversationRepositoryImpl {
                 .execute(connection)?;
 
             Ok(())
+        })
+        .await
+    }
+
+    async fn get_usage_records(
+        &self,
+        since: Option<DateTime<Utc>>,
+        current_workspace_only: bool,
+    ) -> anyhow::Result<Vec<ConversationUsageRecord>> {
+        self.run_with_connection(move |connection, wid| {
+            let mut query = conversations::table
+                .select((
+                    conversations::conversation_id,
+                    conversations::title,
+                    conversations::context,
+                    conversations::created_at,
+                    conversations::updated_at,
+                ))
+                .filter(conversations::context.is_not_null())
+                .into_boxed();
+
+            if current_workspace_only {
+                let workspace_id = wid.id() as i64;
+                query = query.filter(conversations::workspace_id.eq(workspace_id));
+            }
+
+            if let Some(since_dt) = since {
+                let since_naive = since_dt.naive_utc();
+                query = query.filter(
+                    conversations::updated_at.ge(since_naive).or(
+                        conversations::updated_at
+                            .is_null()
+                            .and(conversations::created_at.ge(since_naive)),
+                    ),
+                );
+            }
+
+            let rows: Vec<ConversationUsageRow> = query.load(connection)?;
+            let records = rows
+                .into_iter()
+                .filter_map(ConversationUsageRow::into_usage_record)
+                .collect();
+            Ok(records)
         })
         .await
     }
@@ -1161,5 +1207,73 @@ mod tests {
             actual.values[0],
             forge_domain::ToolValue::Text("[File diff: /src/main.rs]".to_string())
         );
+    }
+
+    #[tokio::test]
+    async fn test_get_usage_records_across_and_within_workspaces() -> anyhow::Result<()> {
+        let pool = Arc::new(DatabasePool::in_memory()?);
+        let repo_a = ConversationRepositoryImpl::new(pool.clone(), WorkspaceHash::new(100));
+        let repo_b = ConversationRepositoryImpl::new(pool.clone(), WorkspaceHash::new(200));
+
+        let ctx_a = Context::default().add_entry(
+            forge_domain::MessageEntry::from(ContextMessage::Text(
+                forge_domain::TextMessage::new(Role::Assistant, "Reply A")
+                    .model(forge_domain::ModelId::new("anthropic/claude-sonnet-4")),
+            ))
+            .usage(Usage {
+                prompt_tokens: forge_domain::TokenCount::Actual(12_000),
+                completion_tokens: forge_domain::TokenCount::Actual(1_500),
+                total_tokens: forge_domain::TokenCount::Actual(13_500),
+                cached_tokens: forge_domain::TokenCount::Actual(8_000),
+                cost: Some(0.042),
+            }),
+        );
+        let conv_a = Conversation::new(ConversationId::generate())
+            .title(Some("Workspace A Session".to_string()))
+            .context(ctx_a);
+        repo_a.upsert_conversation(conv_a).await?;
+
+        let ctx_b = Context::default().add_entry(
+            forge_domain::MessageEntry::from(ContextMessage::Text(
+                forge_domain::TextMessage::new(Role::Assistant, "Reply B")
+                    .model(forge_domain::ModelId::new("openai/gpt-5.3-codex")),
+            ))
+            .usage(Usage {
+                prompt_tokens: forge_domain::TokenCount::Actual(50_000),
+                completion_tokens: forge_domain::TokenCount::Actual(4_000),
+                total_tokens: forge_domain::TokenCount::Actual(54_000),
+                cached_tokens: forge_domain::TokenCount::Actual(20_000),
+                cost: None,
+            }),
+        );
+        let conv_b = Conversation::new(ConversationId::generate())
+            .title(Some("Workspace B Session".to_string()))
+            .context(ctx_b);
+        repo_b.upsert_conversation(conv_b).await?;
+
+        // All workspaces returns both conversations with extracted turn usage
+        let all_records = repo_a.get_usage_records(None, false).await?;
+        assert_eq!(all_records.len(), 2);
+
+        // Current workspace only returns only Workspace A's conversation
+        let ws_only = repo_a.get_usage_records(None, true).await?;
+        assert_eq!(ws_only.len(), 1);
+        assert_eq!(ws_only[0].title.as_deref(), Some("Workspace A Session"));
+        assert_eq!(ws_only[0].turns.len(), 1);
+        assert_eq!(
+            ws_only[0].turns[0].model.as_deref(),
+            Some("anthropic/claude-sonnet-4")
+        );
+        assert_eq!(ws_only[0].turns[0].prompt_tokens, 12_000);
+        assert_eq!(ws_only[0].turns[0].cached_tokens, 8_000);
+        assert_eq!(ws_only[0].turns[0].completion_tokens, 1_500);
+        assert_eq!(ws_only[0].turns[0].reported_cost, Some(0.042));
+
+        // Future cutoff excludes existing conversations
+        let future_since = Utc::now() + chrono::Duration::hours(1);
+        let empty = repo_a.get_usage_records(Some(future_since), false).await?;
+        assert_eq!(empty.len(), 0);
+
+        Ok(())
     }
 }

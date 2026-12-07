@@ -10,8 +10,9 @@ use console::style;
 use convert_case::{Case, Casing};
 use forge_api::{
     API, AgentId, AnyProvider, ApiKeyRequest, AuthContextRequest, AuthContextResponse, ChatRequest,
-    ChatResponse, CodeRequest, ConfigOperation, Conversation, ConversationId, DeviceCodeRequest,
-    Event, InterruptionReason, ModelId, Provider, ProviderId, TextMessage, UserPrompt,
+    ChatResponse, CodeRequest, ConfigOperation, Conversation, ConversationId, CostPeriod,
+    DeviceCodeRequest, Event, InterruptionReason, ModelId, Provider, ProviderId, TextMessage,
+    UserPrompt,
 };
 use forge_app::utils::{format_display_path, truncate_key};
 use forge_app::{CommitResult, ToolResolver};
@@ -35,6 +36,9 @@ use crate::cli::{
     TopLevelCommand,
 };
 use crate::conversation_selector::ConversationSelector;
+use crate::cost_display::{
+    ActiveSessionSnapshot, format_cost_json, format_cost_porcelain, format_cost_report,
+};
 use crate::display_constants::{CommandType, headers, markers, status};
 use crate::editor::ReadLineError;
 use crate::error::UIError;
@@ -686,6 +690,17 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                 self.init_state(false).await?;
 
                 self.on_info(porcelain, conversation_id).await?;
+                return Ok(());
+            }
+            TopLevelCommand::Cost(args) => {
+                self.on_cost(
+                    args.period,
+                    args.workspace,
+                    args.conversation_id,
+                    args.porcelain,
+                    args.json,
+                )
+                .await?;
                 return Ok(());
             }
             TopLevelCommand::Banner => {
@@ -2243,6 +2258,10 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
             }
             AppCommand::Usage => {
                 self.on_usage().await?;
+            }
+            AppCommand::Cost { period, workspace, json } => {
+                self.on_cost(period, workspace, self.state.conversation_id, false, json)
+                    .await?;
             }
             AppCommand::Message(ref content) => {
                 self.spinner.start(None)?;
@@ -4490,6 +4509,72 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
 
         self.writeln(info)?;
         self.spinner.stop(None)?;
+        Ok(())
+    }
+
+    async fn on_cost(
+        &mut self,
+        period: Option<String>,
+        workspace_only: bool,
+        conversation_id: Option<ConversationId>,
+        porcelain: bool,
+        json: bool,
+    ) -> anyhow::Result<()> {
+        let focused_period = match period {
+            Some(ref raw) => CostPeriod::parse(raw).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "Invalid cost period '{raw}'. Expected one of: 24h, 7d, 30d, 90d, month, all"
+                )
+            })?,
+            None => CostPeriod::Last30Days,
+        };
+
+        let show_spinner = !porcelain && !json;
+        if show_spinner {
+            self.spinner.start(Some("Calculating Spend"))?;
+        }
+
+        let report_result = self
+            .api
+            .get_cost_report(focused_period, workspace_only)
+            .await;
+        let report = match report_result {
+            Ok(report) => report,
+            Err(err) => {
+                if show_spinner {
+                    self.spinner.stop(None)?;
+                }
+                return Err(err);
+            }
+        };
+
+        let active_session = if show_spinner {
+            if let Some(cid) = &conversation_id {
+                self.api
+                    .conversation(cid)
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|conv| ActiveSessionSnapshot::from_conversation(&conv))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        if show_spinner {
+            self.spinner.stop(None)?;
+        }
+
+        if json {
+            self.writeln(format_cost_json(&report)?)?;
+        } else if porcelain {
+            self.writeln(format_cost_porcelain(&report))?;
+        } else {
+            self.writeln(format_cost_report(&report, active_session.as_ref()))?;
+        }
+
         Ok(())
     }
 

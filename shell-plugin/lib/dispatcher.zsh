@@ -151,6 +151,9 @@ function forge-accept-line() {
         info|i)
             _forge_action_info
         ;;
+        cost)
+            _forge_action_cost "$input_text"
+        ;;
         dump|d)
             _forge_action_dump "$input_text"
         ;;

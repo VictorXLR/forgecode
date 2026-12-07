@@ -67,6 +67,17 @@ pub trait API: Sync + Send {
     /// Lists all conversations for the active workspace
     async fn get_conversations(&self, limit: Option<usize>) -> Result<Vec<Conversation>>;
 
+    /// Builds an estimated spend report across standard windows (24h, 7d, 30d,
+    /// 90d, current month) with detailed breakdowns for `period`.
+    ///
+    /// # Arguments
+    /// * `period` - Focused time window for detailed model/daily/session
+    ///   breakdowns
+    /// * `workspace_only` - When true, restricts aggregation to the active
+    ///   workspace
+    async fn get_cost_report(&self, period: CostPeriod, workspace_only: bool)
+    -> Result<CostReport>;
+
     /// Finds the last active conversation for the current workspace
     async fn last_conversation(&self) -> Result<Option<Conversation>>;
 

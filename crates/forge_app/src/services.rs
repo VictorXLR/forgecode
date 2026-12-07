@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use derive_setters::Setters;
 use forge_domain::{
     AgentId, AnyProvider, Attachment, AuthContextRequest, AuthContextResponse, AuthMethod,
-    ChatCompletionMessage, CommandOutput, Context, Conversation, ConversationId, File, FileInfo,
+    ChatCompletionMessage, CommandOutput, Context, Conversation, ConversationId,
+    ConversationUsageRecord, File, FileInfo,
     FileStatus, Image, McpConfig, McpServers, Model, ModelId, Node, Provider, ProviderId,
     ResultStream, Scope, SearchParams, SyncProgress, SyntaxError, Template, ToolCallFull,
     ToolOutput, WorkspaceAuth, WorkspaceId, WorkspaceInfo,
@@ -260,6 +262,13 @@ pub trait ConversationService: Send + Sync {
 
     /// Permanently deletes a conversation
     async fn delete_conversation(&self, conversation_id: &ConversationId) -> anyhow::Result<()>;
+
+    /// Retrieves lightweight conversation usage records for cost estimation.
+    async fn get_usage_records(
+        &self,
+        since: Option<DateTime<Utc>>,
+        current_workspace_only: bool,
+    ) -> anyhow::Result<Vec<ConversationUsageRecord>>;
 }
 
 #[async_trait::async_trait]
@@ -635,6 +644,16 @@ impl<I: Services> ConversationService for I {
     async fn delete_conversation(&self, conversation_id: &ConversationId) -> anyhow::Result<()> {
         self.conversation_service()
             .delete_conversation(conversation_id)
+            .await
+    }
+
+    async fn get_usage_records(
+        &self,
+        since: Option<DateTime<Utc>>,
+        current_workspace_only: bool,
+    ) -> anyhow::Result<Vec<ConversationUsageRecord>> {
+        self.conversation_service()
+            .get_usage_records(since, current_workspace_only)
             .await
     }
 }

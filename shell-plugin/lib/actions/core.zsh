@@ -41,6 +41,21 @@ function _forge_action_info() {
     fi
 }
 
+# Action handler: Show estimated spend across time windows
+function _forge_action_cost() {
+    local input_text="$1"
+    echo
+    local -a args
+    if [[ -n "$input_text" ]]; then
+        args=(${(z)input_text})
+    fi
+    if [[ -n "$_FORGE_CONVERSATION_ID" ]]; then
+        _forge_exec cost --cid "$_FORGE_CONVERSATION_ID" "${args[@]}"
+    else
+        _forge_exec cost "${args[@]}"
+    fi
+}
+
 # Action handler: Dump conversation
 function _forge_action_dump() {
     local input_text="$1"

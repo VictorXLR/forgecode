@@ -104,6 +104,7 @@ impl ForgeCommandManager {
                 | "new"
                 | "info"
                 | "usage"
+                | "cost"
                 | "exit"
                 | "update"
                 | "dump"
@@ -583,6 +584,23 @@ pub enum AppCommand {
     #[strum(props(usage = "Shows usage information (tokens & requests)"))]
     Usage,
 
+    /// Estimate spend across 24h, 7d, 30d, 90d, and this month.
+    #[strum(props(
+        usage = "Estimate spend across 24h, 7d, 30d, 90d & month (usage: :cost [24h|7d|30d|90d|month|all] [-w])"
+    ))]
+    Cost {
+        /// Optional focus window (24h, 7d, 30d, 90d, month, all)
+        period: Option<String>,
+
+        /// Restrict spend calculation to the current workspace only
+        #[arg(long, short = 'w')]
+        workspace: bool,
+
+        /// Output the spend report as JSON
+        #[arg(long)]
+        json: bool,
+    },
+
     /// Exit the application without any further action.
     #[strum(props(usage = "Exit the application"))]
     Exit,
@@ -731,6 +749,7 @@ impl AppCommand {
             AppCommand::Update => "update",
             AppCommand::Info => "info",
             AppCommand::Usage => "usage",
+            AppCommand::Cost { .. } => "cost",
             AppCommand::Exit => "exit",
             AppCommand::Forge => "forge",
             AppCommand::Muse => "muse",
@@ -1704,5 +1723,45 @@ mod tests {
             result,
             AppCommand::Suggest { description: vec!["-v".to_string(), "file.txt".to_string()] }
         );
+    }
+
+    #[test]
+    fn test_parse_cost_default() {
+        let fixture = ForgeCommandManager::default();
+        let actual = fixture.parse(":cost").unwrap();
+        let expected = AppCommand::Cost { period: None, workspace: false, json: false };
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_parse_cost_with_period_and_flags() {
+        let fixture = ForgeCommandManager::default();
+        let actual = fixture.parse(":cost 7d -w").unwrap();
+        let expected = AppCommand::Cost {
+            period: Some("7d".to_string()),
+            workspace: true,
+            json: false,
+        };
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_parse_cost_month_json() {
+        let fixture = ForgeCommandManager::default();
+        let actual = fixture.parse("/cost month --workspace --json").unwrap();
+        let expected = AppCommand::Cost {
+            period: Some("month".to_string()),
+            workspace: true,
+            json: true,
+        };
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_cost_is_reserved_and_registered() {
+        let fixture = ForgeCommandManager::default();
+        assert!(ForgeCommandManager::is_reserved_command("cost"));
+        let commands = fixture.list();
+        assert!(commands.iter().any(|c| c.name == "cost"));
     }
 }

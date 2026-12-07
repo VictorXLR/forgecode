@@ -1,12 +1,13 @@
 use std::path::Path;
 
 use anyhow::Result;
+use chrono::{DateTime, Utc};
 use url::Url;
 
 use crate::{
     AnyProvider, AuthCredential, ChatCompletionMessage, Context, Conversation, ConversationId,
-    MigrationResult, Model, ModelId, Provider, ProviderId, ProviderTemplate, ResultStream,
-    SearchMatch, Skill, Snapshot, WorkspaceAuth, WorkspaceId,
+    ConversationUsageRecord, MigrationResult, Model, ModelId, Provider, ProviderId,
+    ProviderTemplate, ResultStream, SearchMatch, Skill, Snapshot, WorkspaceAuth, WorkspaceId,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +94,22 @@ pub trait ConversationRepository: Send + Sync {
     /// # Errors
     /// Returns an error if the operation fails
     async fn delete_conversation(&self, conversation_id: &ConversationId) -> Result<()>;
+
+    /// Retrieves lightweight conversation usage records for cost estimation.
+    ///
+    /// # Arguments
+    /// * `since` - Optional inclusive UTC lower bound on conversation activity
+    ///   timestamp
+    /// * `current_workspace_only` - When true, restricts results to the active
+    ///   workspace; otherwise aggregates across all workspaces
+    ///
+    /// # Errors
+    /// Returns an error if the database query fails
+    async fn get_usage_records(
+        &self,
+        since: Option<DateTime<Utc>>,
+        current_workspace_only: bool,
+    ) -> Result<Vec<ConversationUsageRecord>>;
 }
 
 #[async_trait::async_trait]

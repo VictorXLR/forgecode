@@ -1036,3 +1036,102 @@ impl TryFrom<ConversationRecord> for forge_domain::Conversation {
             ))
     }
 }
+
+/// Lightweight projected database row used for cost aggregation queries.
+#[derive(Debug, diesel::Queryable)]
+pub(super) struct ConversationUsageRow {
+    pub conversation_id: String,
+    pub title: Option<String>,
+    pub context: Option<String>,
+    pub created_at: chrono::NaiveDateTime,
+    pub updated_at: Option<chrono::NaiveDateTime>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageOnlyContextRecord {
+    #[serde(default)]
+    messages: Vec<UsageOnlyMessageEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageOnlyMessageEntry {
+    #[serde(default)]
+    message: Option<UsageOnlyMessageValue>,
+    #[serde(default)]
+    usage: Option<UsageRecord>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageOnlyMessageValue {
+    #[serde(default)]
+    text: Option<UsageOnlyTextMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageOnlyTextMessage {
+    #[serde(default)]
+    model: Option<String>,
+}
+
+impl ConversationUsageRow {
+    /// Extracts a lightweight `ConversationUsageRecord` by parsing only the
+    /// usage and model fields from the serialized context JSON.
+    pub fn into_usage_record(self) -> Option<forge_domain::ConversationUsageRecord> {
+        let id = ConversationId::parse(&self.conversation_id).ok()?;
+        let created_at = self.created_at.and_utc();
+        let timestamp = self.updated_at.map(|dt| dt.and_utc()).unwrap_or(created_at);
+
+        let context_str = self.context?;
+        let parsed: UsageOnlyContextRecord = match serde_json::from_str(&context_str) {
+            Ok(p) => p,
+            Err(err) => {
+                tracing::debug!(
+                    conversation_id = %self.conversation_id,
+                    error = %err,
+                    "Skipping conversation with unparseable context during cost aggregation"
+                );
+                return None;
+            }
+        };
+
+        let mut fallback_model: Option<String> = None;
+        for entry in &parsed.messages {
+            if let Some(model) = entry
+                .message
+                .as_ref()
+                .and_then(|m| m.text.as_ref())
+                .and_then(|t| t.model.as_ref())
+                .filter(|m| !m.trim().is_empty())
+            {
+                fallback_model = Some(model.clone());
+            }
+        }
+
+        let mut turns = Vec::new();
+        for entry in parsed.messages {
+            if let Some(usage_record) = entry.usage {
+                let usage: forge_domain::Usage = usage_record.into();
+                let has_activity = *usage.prompt_tokens > 0
+                    || *usage.completion_tokens > 0
+                    || *usage.total_tokens > 0
+                    || usage.cost.is_some_and(|c| c > 0.0);
+                if !has_activity {
+                    continue;
+                }
+                let model = entry
+                    .message
+                    .and_then(|m| m.text)
+                    .and_then(|t| t.model)
+                    .filter(|m| !m.trim().is_empty())
+                    .or_else(|| fallback_model.clone());
+                turns.push(forge_domain::TurnUsage::from_usage(&usage, model));
+            }
+        }
+
+        let mut record = forge_domain::ConversationUsageRecord::new(id, created_at, timestamp);
+        if let Some(title) = self.title {
+            record = record.title(title);
+        }
+        Some(record.turns(turns))
+    }
+}

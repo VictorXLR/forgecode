@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bytes::Bytes;
+use chrono::{DateTime, Utc};
 use forge_app::{
     AgentRepository, CommandInfra, DirectoryReaderInfra, EnvironmentInfra, FileDirectoryInfra,
     FileInfoInfra, FileReaderInfra, FileRemoverInfra, FileWriterInfra, GrpcInfra, HttpInfra,
@@ -11,7 +12,8 @@ use forge_app::{
 use forge_config::ForgeConfig;
 use forge_domain::{
     AnyProvider, AuthCredential, ChatCompletionMessage, ChatRepository, CommandOutput, Context,
-    Conversation, ConversationId, ConversationRepository, Environment, FileInfo,
+    Conversation, ConversationId, ConversationRepository, ConversationUsageRecord, Environment,
+    FileInfo,
     FuzzySearchRepository, McpServerConfig, MigrationResult, Model, ModelId, Provider, ProviderId,
     ProviderRepository, ResultStream, SearchMatch, Skill, SkillRepository, Snapshot,
     SnapshotRepository, TextPatchBlock, TextPatchRepository,
@@ -143,6 +145,16 @@ impl<F: Send + Sync> ConversationRepository for ForgeRepo<F> {
     async fn delete_conversation(&self, conversation_id: &ConversationId) -> anyhow::Result<()> {
         self.conversation_repository
             .delete_conversation(conversation_id)
+            .await
+    }
+
+    async fn get_usage_records(
+        &self,
+        since: Option<DateTime<Utc>>,
+        current_workspace_only: bool,
+    ) -> anyhow::Result<Vec<ConversationUsageRecord>> {
+        self.conversation_repository
+            .get_usage_records(since, current_workspace_only)
             .await
     }
 }

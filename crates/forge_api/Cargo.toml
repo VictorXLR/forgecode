@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+chrono.workspace = true
 url.workspace = true
 async-trait.workspace = true
 forge_domain.workspace = true

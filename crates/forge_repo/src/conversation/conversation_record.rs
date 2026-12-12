@@ -300,6 +300,32 @@ impl From<RoleRecord> for forge_domain::Role {
     }
 }
 
+/// Stored phase of an assistant message.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MessagePhaseRecord {
+    Commentary,
+    FinalAnswer,
+}
+
+impl From<forge_domain::MessagePhase> for MessagePhaseRecord {
+    fn from(phase: forge_domain::MessagePhase) -> Self {
+        match phase {
+            forge_domain::MessagePhase::Commentary => Self::Commentary,
+            forge_domain::MessagePhase::FinalAnswer => Self::FinalAnswer,
+        }
+    }
+}
+
+impl From<MessagePhaseRecord> for forge_domain::MessagePhase {
+    fn from(phase: MessagePhaseRecord) -> Self {
+        match phase {
+            MessagePhaseRecord::Commentary => Self::Commentary,
+            MessagePhaseRecord::FinalAnswer => Self::FinalAnswer,
+        }
+    }
+}
+
 /// Repository-specific representation of TextMessage
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct TextMessageRecord {
@@ -317,6 +343,8 @@ pub(super) struct TextMessageRecord {
     reasoning_details: Option<Vec<ReasoningFullRecord>>,
     #[serde(default, skip_serializing_if = "is_false")]
     droppable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    phase: Option<MessagePhaseRecord>,
 }
 
 /// Helper function for serde to skip serializing false boolean values
@@ -341,6 +369,7 @@ impl From<&forge_domain::TextMessage> for TextMessageRecord {
                 .as_ref()
                 .map(|details| details.iter().map(ReasoningFullRecord::from).collect()),
             droppable: msg.droppable,
+            phase: msg.phase.map(Into::into),
         }
     }
 }
@@ -362,7 +391,7 @@ impl TryFrom<TextMessageRecord> for forge_domain::TextMessage {
                 .reasoning_details
                 .map(|details| details.into_iter().map(Into::into).collect()),
             droppable: record.droppable,
-            phase: None,
+            phase: record.phase.map(Into::into),
         })
     }
 }

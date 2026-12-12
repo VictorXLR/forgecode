@@ -161,32 +161,36 @@ impl<T: HttpInfra> OpenAIResponsesProvider<T> {
         let mut headers =
             create_headers(self.get_headers_for_conversation(conversation_id.as_deref()));
         add_codex_responses_lite_headers(&mut headers, &self.provider, model);
-        let mut request = oai::CreateResponse::from_domain(context)?;
-        request.model = Some(model.as_str().to_string());
-
-        // Apply Codex-specific request adjustments via the transformer
-        // pipeline.
-        if self.provider.id == forge_domain::ProviderId::CODEX {
-            use forge_domain::Transformer;
-            request = super::codex_transformer::CodexTransformer.transform(request);
-        }
-
+        let persistent = context.reasoning.as_ref().and_then(|r| r.effort.as_ref())
+            == Some(&forge_domain::Effort::Persistent);
+        let direct = self.provider.id == forge_domain::ProviderId::OPENAI;
+        anyhow::ensure!(
+            !persistent || direct,
+            "Persistent reasoning requires the OpenAI provider"
+        );
         info!(
             url = %self.responses_url,
             base_url = %self.api_base,
             model = %model,
             headers = ?sanitize_headers(&headers),
-            message_count = %request_message_count(&request),
+            message_count = context.messages.len(),
             "Connecting Upstream (Responses API)"
         );
 
-        let json_bytes = if is_codex_responses_lite(&self.provider, model) {
-            let request = CodexResponsesLiteRequest::try_from(request)?;
-            serde_json::to_vec(&request)
-                .with_context(|| "Failed to serialize Codex Responses Lite request")?
+        let json_bytes = if direct {
+            super::request::openai_body(model.as_str(), context)?
         } else {
-            serde_json::to_vec(&request)
-                .with_context(|| "Failed to serialize OpenAI Responses request")?
+            let mut request = oai::CreateResponse::from_domain(context)?;
+            request.model = Some(model.as_str().to_string());
+            if self.provider.id == forge_domain::ProviderId::CODEX {
+                use forge_domain::Transformer;
+                request = super::codex_transformer::CodexTransformer.transform(request);
+            }
+            if is_codex_responses_lite(&self.provider, model) {
+                serde_json::to_vec(&CodexResponsesLiteRequest::try_from(request)?)?
+            } else {
+                serde_json::to_vec(&request)?
+            }
         };
 
         // The Codex backend at chatgpt.com does not return
@@ -219,45 +223,8 @@ impl<T: HttpInfra> OpenAIResponsesProvider<T> {
                 async move {
                     match event_result {
                         Ok(Event::Open) => None,
-                        Ok(Event::Message(msg)) if ["[DONE]", ""].contains(&msg.data.as_str()) => {
-                            None
-                        }
                         Ok(Event::Message(msg)) => {
-                            let result = serde_json::from_str::<
-                                super::response::ResponsesStreamEvent,
-                            >(&msg.data)
-                            .with_context(|| format!("Failed to parse SSE event: {}", msg.data));
-
-                            match result {
-                                Ok(super::response::ResponsesStreamEvent::Keepalive { .. }) => None,
-                                Ok(super::response::ResponsesStreamEvent::Ping { cost }) => {
-                                    let usage = forge_domain::Usage {
-                                        cost: Some(cost),
-                                        ..Default::default()
-                                    };
-                                    Some(Ok(super::response::StreamItem::Message(Box::new(
-                                        ChatCompletionMessage::assistant(
-                                            forge_domain::Content::part(""),
-                                        )
-                                        .usage(usage),
-                                    ))))
-                                }
-                                Ok(super::response::ResponsesStreamEvent::ResponseCompleted {
-                                    response,
-                                }) => Some(Ok(super::response::StreamItem::Message(Box::new(
-                                    super::response::into_response_completed_message(response),
-                                )))),
-                                Ok(super::response::ResponsesStreamEvent::ResponseIncomplete {
-                                    response,
-                                }) => Some(Err(super::response::into_response_incomplete_error(
-                                    response.incomplete_details.map(|d| d.reason),
-                                ))),
-                                Ok(super::response::ResponsesStreamEvent::Unknown(_)) => None,
-                                Ok(super::response::ResponsesStreamEvent::Response(inner)) => {
-                                    Some(Ok(super::response::StreamItem::Event(inner)))
-                                }
-                                Err(e) => Some(Err(e)),
-                            }
+                            super::response::decode_event(&msg.data, persistent)
                         }
                         Err(forge_eventsource::Error::StreamEnded) => None,
                         Err(forge_eventsource::Error::InvalidStatusCode(status, response)) => {
@@ -288,6 +255,9 @@ impl<T: HttpInfra> OpenAIResponsesProvider<T> {
         // Convert to domain messages using the existing conversion logic
         use crate::provider::IntoDomain;
         let stream: BoxStream<super::response::StreamItem, anyhow::Error> = Box::pin(event_stream);
+        if persistent {
+            return super::response::require_completion(stream).into_domain();
+        }
         stream.into_domain()
     }
 
@@ -324,41 +294,7 @@ impl<T: HttpInfra> OpenAIResponsesProvider<T> {
             .eventsource()
             .filter_map(|event_result| async move {
                 match event_result {
-                    Ok(event) if ["[DONE]", ""].contains(&event.data.as_str()) => None,
-                    Ok(event) => {
-                        let result = serde_json::from_str::<super::response::ResponsesStreamEvent>(
-                            &event.data,
-                        )
-                        .with_context(|| format!("Failed to parse SSE event: {}", event.data));
-                        match result {
-                            Ok(super::response::ResponsesStreamEvent::Keepalive { .. }) => None,
-                            Ok(super::response::ResponsesStreamEvent::Ping { cost }) => {
-                                let usage =
-                                    forge_domain::Usage { cost: Some(cost), ..Default::default() };
-                                Some(Ok(super::response::StreamItem::Message(Box::new(
-                                    ChatCompletionMessage::assistant(forge_domain::Content::part(
-                                        "",
-                                    ))
-                                    .usage(usage),
-                                ))))
-                            }
-                            Ok(super::response::ResponsesStreamEvent::ResponseCompleted {
-                                response,
-                            }) => Some(Ok(super::response::StreamItem::Message(Box::new(
-                                super::response::into_response_completed_message(response),
-                            )))),
-                            Ok(super::response::ResponsesStreamEvent::ResponseIncomplete {
-                                response,
-                            }) => Some(Err(super::response::into_response_incomplete_error(
-                                response.incomplete_details.map(|d| d.reason),
-                            ))),
-                            Ok(super::response::ResponsesStreamEvent::Unknown(_)) => None,
-                            Ok(super::response::ResponsesStreamEvent::Response(inner)) => {
-                                Some(Ok(super::response::StreamItem::Event(inner)))
-                            }
-                            Err(e) => Some(Err(e)),
-                        }
-                    }
+                    Ok(event) => super::response::decode_event(&event.data, false),
                     Err(e) => Some(Err(into_sse_parse_error(e))),
                 }
             });
@@ -656,13 +592,6 @@ impl TryFrom<oai::CreateResponse> for CodexResponsesLiteRequest {
             top_p,
             truncation,
         })
-    }
-}
-
-fn request_message_count(request: &oai::CreateResponse) -> usize {
-    match &request.input {
-        oai::InputParam::Text(_) => 1,
-        oai::InputParam::Items(items) => items.len(),
     }
 }
 
@@ -965,48 +894,6 @@ mod tests {
         assert!(endpoint.fragment().is_none());
 
         Ok(())
-    }
-
-    #[test]
-    fn test_request_message_count_with_text_input() {
-        let request = oai::CreateResponse {
-            input: oai::InputParam::Text("test".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(request_message_count(&request), 1);
-    }
-
-    #[test]
-    fn test_request_message_count_with_items_input() {
-        let request = oai::CreateResponse {
-            input: oai::InputParam::Items(vec![
-                oai::InputItem::Item(oai::Item::FunctionCall(oai::FunctionToolCall {
-                    id: Some("call_1".to_string()),
-                    call_id: "call_id_1".to_string(),
-                    name: "tool1".to_string(),
-                    arguments: "args1".to_string(),
-                    namespace: None,
-                    status: None,
-                })),
-                oai::InputItem::Item(oai::Item::FunctionCall(oai::FunctionToolCall {
-                    id: Some("call_2".to_string()),
-                    call_id: "call_id_2".to_string(),
-                    name: "tool2".to_string(),
-                    arguments: "args2".to_string(),
-                    namespace: None,
-                    status: None,
-                })),
-            ]),
-            ..Default::default()
-        };
-        assert_eq!(request_message_count(&request), 2);
-    }
-
-    #[test]
-    fn test_request_message_count_with_empty_items() {
-        let request =
-            oai::CreateResponse { input: oai::InputParam::Items(vec![]), ..Default::default() };
-        assert_eq!(request_message_count(&request), 0);
     }
 
     #[test]

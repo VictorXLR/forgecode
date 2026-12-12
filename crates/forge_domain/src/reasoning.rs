@@ -124,6 +124,16 @@ pub enum Reasoning {
     Full(Vec<ReasoningFull>),
 }
 
+impl ReasoningDetail {
+    /// Ordered Responses output retained for stateless persistent reasoning.
+    pub const OPENAI_OUTPUT: &str = "openai.responses.output";
+
+    /// Whether this detail is provider-private replay data.
+    pub fn is_openai_output(&self) -> bool {
+        self.type_of.as_deref() == Some(Self::OPENAI_OUTPUT)
+    }
+}
+
 impl Reasoning {
     pub fn as_partial(&self) -> Option<&Vec<ReasoningPart>> {
         match self {
@@ -140,19 +150,17 @@ impl Reasoning {
     }
 
     pub fn from_parts(parts: Vec<Vec<ReasoningPart>>) -> Vec<ReasoningFull> {
-        // Flatten all parts and group by type
-        let mut grouped: std::collections::HashMap<Option<String>, Vec<ReasoningPart>> =
-            std::collections::HashMap::new();
-
-        for part_vec in parts {
-            for part in part_vec {
-                grouped.entry(part.type_of.clone()).or_default().push(part);
-            }
+        // A stream can contain several reasoning items with distinct summaries.
+        // Keep their first-seen order and never join different item IDs.
+        let mut grouped = indexmap::IndexMap::new();
+        for part in parts.into_iter().flatten() {
+            let key = (part.type_of.clone(), part.id.clone(), part.index);
+            grouped.entry(key).or_insert_with(Vec::new).push(part);
         }
 
         grouped
             .into_iter()
-            .filter_map(|(type_key, parts)| {
+            .filter_map(|((type_key, _, _), parts)| {
                 // Merge text from all parts
                 let text = parts
                     .iter()
@@ -205,6 +213,28 @@ impl Reasoning {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interleaved_summaries_keep_item_order_and_part_boundaries() {
+        let part = |id: &str, index, text: &str| ReasoningPart {
+            id: Some(id.into()),
+            type_of: Some("reasoning.summary".into()),
+            index: Some(index),
+            text: Some(text.into()),
+            ..Default::default()
+        };
+        let fixture = vec![
+            vec![part("b", 0, "one"), part("a", 0, "two")],
+            vec![part("b", 0, "!"), part("b", 1, "three")],
+        ];
+        let actual = Reasoning::from_parts(fixture);
+        let expected = vec![
+            part("b", 0, "one!"),
+            part("a", 0, "two"),
+            part("b", 1, "three"),
+        ];
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn test_reasoning_detail_from_parts_groups_by_type() {

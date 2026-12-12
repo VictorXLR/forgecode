@@ -205,13 +205,18 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
         reasoning_supported: bool,
     ) -> anyhow::Result<ChatCompletionMessageFull> {
         let tool_supported = self.is_tool_supported()?;
+        // GPT-6 reasons by default even without an explicit effort setting.
+        let implicit_reasoning = context.reasoning.is_none()
+            && model_id.as_str().starts_with("gpt-6")
+            && (self.agent.provider == forge_domain::ProviderId::OPENAI
+                || self.agent.provider == forge_domain::ProviderId::CODEX);
         let mut transformers = DefaultTransformation::default()
             .pipe(SortTools::new(self.agent.tool_order()))
             .pipe(NormalizeToolCallArguments::new())
             .pipe(TransformToolCalls::new().when(|_| !tool_supported))
             .pipe(ImageHandling::new())
             // Drop ALL reasoning (including config) when reasoning is not supported by the model
-            .pipe(DropReasoningDetails.when(|_| !reasoning_supported))
+            .pipe(DropReasoningDetails.when(|_| !reasoning_supported && !implicit_reasoning))
             // Strip all reasoning from messages when the model has changed (signatures are
             // model-specific and invalid across models). No-op when model is unchanged.
             .pipe(ReasoningNormalizer::new(model_id.clone()))

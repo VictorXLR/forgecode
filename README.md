@@ -312,7 +312,7 @@ Some commands change settings for the current session only. Others persist to yo
 ```zsh
 # Session-only (reset when you close the terminal; not saved to config)
 :model <model-id>              # Change model for this session only
-:reasoning-effort <level>      # Set reasoning effort: none/minimal/low/medium/high/xhigh/max
+:reasoning-effort <level>      # Set reasoning effort: none/minimal/low/medium/high/xhigh/max/persistent
 :agent <id>                    # Switch active agent for this session
 
 # Persistent (saved to config file)
@@ -330,6 +330,23 @@ Some commands change settings for the current session only. Others persist to yo
 :tools                         # List available tools for the current agent
 :skill                         # List available skills
 ```
+
+### Persistent reasoning with GPT-6.3 Astra
+
+Configure the `openai` provider first. For a single run, use
+
+```sh
+FORGE_SESSION__PROVIDER_ID=openai \
+FORGE_SESSION__MODEL_ID=gpt-6.3-astra \
+FORGE_REASONING__EFFORT=persistent \
+forge -p "Trace a failing test, fix its cause, and rerun the affected suite."
+```
+
+In the shell, select `gpt-6.3-astra` under OpenAI and choose `:reasoning-effort persistent`. Switch back to a fixed level such as `medium` before changing models. The Codex catalog also lists Astra for fixed-effort use where available.
+
+[Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) is an opt-in Responses API beta. Forge sends the hosted clock and a 24-hour deadline without a fixed effort. Token costs can increase. The process must stay connected during a request. Existing request limits, tool permissions and timeouts still apply.
+
+Forge sets `store: false` on direct OpenAI Responses requests. In persistent mode the local conversation retains ordered model output, including encrypted reasoning, timing items and tool arguments. Treat exports and debug logs as sensitive. Keep the same model and setting when resuming. Forge stops on expiry, a broken stream or compaction that would discard the deadline. Start a fresh conversation or choose a fixed effort to continue after reaching a limit.
 
 ### Skills
 

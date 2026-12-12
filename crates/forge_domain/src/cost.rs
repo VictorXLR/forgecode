@@ -302,6 +302,10 @@ impl ModelPricing {
 ///
 /// * `model_id` - Raw model identifier recorded on a message.
 pub fn lookup_model_pricing(model_id: &str) -> Option<ModelPricing> {
+    pricing_for_prompt(model_id, 0)
+}
+
+fn pricing_for_prompt(model_id: &str, prompt_tokens: u64) -> Option<ModelPricing> {
     let raw = model_id.trim().to_ascii_lowercase();
     if raw.is_empty() || raw == "unknown" {
         return None;
@@ -358,6 +362,26 @@ pub fn lookup_model_pricing(model_id: &str) -> Option<ModelPricing> {
             return Some(ModelPricing::new(0.25, 0.03, 1.25));
         }
         return Some(ModelPricing::new(3.0, 0.30, 15.0));
+    }
+
+    // Standard text rates. Long-context pricing applies to the entire turn.
+    // https://developers.openai.com/api/docs/pricing
+    let gpt6 = match m.as_str() {
+        "gpt-6-3-astra" | "gpt-6-2-astra" => Some(ModelPricing::new(8.0, 0.40, 40.0)),
+        "gpt-6-2-sol" => Some(ModelPricing::new(2.0, 0.10, 10.0)),
+        "gpt-6-1-sol" | "gpt-6-1-terra" => Some(ModelPricing::new(1.0, 0.05, 5.0)),
+        "gpt-6-astra" => Some(ModelPricing::new(10.0, 1.0, 50.0)),
+        "gpt-6-sol" => Some(ModelPricing::new(1.0, 0.10, 5.0)),
+        "gpt-6-luna" => Some(ModelPricing::new(0.10, 0.01, 0.50)),
+        _ => None,
+    };
+    if let Some(mut pricing) = gpt6 {
+        if prompt_tokens > 272_000 {
+            pricing.input_per_million *= 2.0;
+            pricing.cached_input_per_million *= 2.0;
+            pricing.output_per_million *= 1.5;
+        }
+        return Some(pricing);
     }
 
     // --- OpenAI GPT-5 / Codex ---
@@ -536,7 +560,10 @@ impl TurnUsage {
     /// Resolves the USD cost, cost source, and estimated cache savings for this
     /// turn.
     pub fn resolve_cost(&self) -> (f64, CostSource, f64) {
-        let pricing = self.model.as_deref().and_then(lookup_model_pricing);
+        let pricing = self
+            .model
+            .as_deref()
+            .and_then(|model| pricing_for_prompt(model, self.prompt_tokens));
         let cache_savings = pricing
             .map(|p| p.estimate_cache_savings(self.prompt_tokens, self.cached_tokens))
             .unwrap_or(0.0);
@@ -1409,6 +1436,17 @@ mod tests {
             let actual = CostPeriod::parse(input);
             assert_eq!(actual, expected);
         }
+    }
+
+    #[test]
+    fn test_astra_long_context_rates() {
+        let fixture = "openai/gpt-6.3-astra";
+        let actual = [272_000, 272_001].map(|tokens| pricing_for_prompt(fixture, tokens).unwrap());
+        let expected = [
+            ModelPricing::new(8.0, 0.40, 40.0),
+            ModelPricing::new(16.0, 0.80, 60.0),
+        ];
+        assert_eq!(actual, expected);
     }
 
     #[test]

@@ -71,7 +71,13 @@ impl<S: AS> TitleGenerator<S> {
 
         // Set the reasoning if configured.
         if let Some(reasoning) = self.reasoning.as_ref() {
-            ctx = ctx.reasoning(reasoning.clone());
+            // A title is a single, bounded request. Never start another
+            // persistent reasoning window for this background task.
+            let mut reasoning = reasoning.clone();
+            if reasoning.effort == Some(forge_domain::Effort::Persistent) {
+                reasoning.effort = Some(forge_domain::Effort::Low);
+            }
+            ctx = ctx.reasoning(reasoning);
         }
 
         let stream = self

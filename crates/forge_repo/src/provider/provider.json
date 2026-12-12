@@ -141,6 +141,18 @@
     "url": "https://api.openai.com/v1/chat/completions",
     "models": [
       {
+        "id": "gpt-6.3-astra",
+        "name": "GPT-6.3 Astra",
+        "context_length": 1050000,
+        "tools_supported": true,
+        "supports_reasoning": true,
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "supports_parallel_tool_calls": true
+      },
+      {
         "id": "gpt-6.2-astra",
         "name": "GPT-6.2 Astra",
         "context_length": 1050000,
@@ -4118,6 +4130,19 @@
     "response_type": "OpenAI",
     "url": "https://chatgpt.com/backend-api/codex/responses",
     "models": [
+      {
+        "id": "gpt-6.3-astra",
+        "name": "GPT-6.3 Astra",
+        "context_length": 272000,
+        "tools_supported": true,
+        "supports_reasoning": true,
+        "input_modalities": [
+          "text",
+          "image"
+        ],
+        "model_api": "responses-lite",
+        "supports_parallel_tool_calls": false
+      },
       {
         "id": "gpt-6.2-astra",
         "name": "GPT-6.2 Astra",

@@ -85,6 +85,16 @@ impl Compactor {
                 Vec::new()
             });
 
+        // Summarizing a live persistent turn would lose its original UTC cutoff
+        // and silently start a fresh 24-hour budget on the next tool result.
+        if context.reasoning.as_ref().and_then(|r| r.effort.as_ref())
+            == Some(&forge_domain::Effort::Persistent)
+            && compaction_sequence.iter().any(|entry| matches!(&entry.message,
+                ContextMessage::Text(msg) if msg.reasoning_details.iter().flatten().any(|d| d.is_openai_output())))
+        {
+            anyhow::bail!("Cannot compact persistent reasoning history. Start a new conversation or switch to fixed reasoning effort.");
+        }
+
         // Create a temporary context for the sequence to generate summary
         let sequence_context = Context::default().messages(compaction_sequence.clone());
 
@@ -128,7 +138,7 @@ impl Compactor {
                 ContextMessage::Text(text) => text
                     .reasoning_details
                     .as_ref()
-                    .filter(|rd| !rd.is_empty())
+                    .filter(|rd| !rd.is_empty() && !rd.iter().any(|d| d.is_openai_output()))
                     .cloned(),
                 _ => None,
             });
@@ -186,6 +196,25 @@ mod tests {
         use fake::{Fake, Faker};
         let env: Environment = Faker.fake();
         env.cwd(std::path::PathBuf::from("/test/working/dir"))
+    }
+
+    #[test]
+    fn compaction_protects_persistent_deadlines() {
+        use forge_domain::{Effort, ReasoningConfig, ReasoningFull};
+        let fixture = Context::default()
+            .reasoning(ReasoningConfig::default().effort(Effort::Persistent))
+            .add_message(ContextMessage::assistant(
+                "working",
+                None,
+                Some(vec![ReasoningFull {
+                    type_of: Some(ReasoningFull::OPENAI_OUTPUT.into()),
+                    ..Default::default()
+                }]),
+                None,
+            ));
+        let compactor = Compactor::new(Compact::new(), test_environment());
+        let actual = compactor.compress_single_sequence(fixture, (0, 0));
+        assert!(actual.is_err());
     }
 
     #[test]

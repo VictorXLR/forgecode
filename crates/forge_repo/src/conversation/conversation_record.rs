@@ -303,6 +303,8 @@ impl From<RoleRecord> for forge_domain::Role {
 /// Repository-specific representation of TextMessage
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct TextMessageRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    phase: Option<forge_domain::MessagePhase>,
     role: RoleRecord,
     content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -327,6 +329,7 @@ fn is_false(value: &bool) -> bool {
 impl From<&forge_domain::TextMessage> for TextMessageRecord {
     fn from(msg: &forge_domain::TextMessage) -> Self {
         Self {
+            phase: msg.phase,
             role: RoleRecord::from(&msg.role),
             content: msg.content.clone(),
             raw_content: msg.raw_content.as_ref().map(EventValueRecord::from),
@@ -362,7 +365,7 @@ impl TryFrom<TextMessageRecord> for forge_domain::TextMessage {
                 .reasoning_details
                 .map(|details| details.into_iter().map(Into::into).collect()),
             droppable: record.droppable,
-            phase: None,
+            phase: record.phase,
         })
     }
 }
@@ -654,6 +657,7 @@ pub(super) enum EffortRecord {
     High,
     XHigh,
     Max,
+    Persistent,
 }
 
 impl From<&forge_domain::Effort> for EffortRecord {
@@ -666,6 +670,7 @@ impl From<&forge_domain::Effort> for EffortRecord {
             forge_domain::Effort::High => Self::High,
             forge_domain::Effort::XHigh => Self::XHigh,
             forge_domain::Effort::Max => Self::Max,
+            forge_domain::Effort::Persistent => Self::Persistent,
         }
     }
 }
@@ -680,6 +685,7 @@ impl From<EffortRecord> for forge_domain::Effort {
             EffortRecord::High => Self::High,
             EffortRecord::XHigh => Self::XHigh,
             EffortRecord::Max => Self::Max,
+            EffortRecord::Persistent => Self::Persistent,
         }
     }
 }
@@ -1133,5 +1139,36 @@ impl ConversationUsageRow {
             record = record.title(title);
         }
         Some(record.turns(turns))
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use forge_domain::{Effort, MessagePhase, ReasoningConfig, ReasoningFull};
+    use pretty_assertions::assert_eq;
+
+    use super::*;
+
+    #[test]
+    fn persistent_history_survives_record_round_trip() {
+        let fixture = Context::default()
+            .reasoning(ReasoningConfig::default().effort(Effort::Persistent))
+            .append_message(
+                "checking",
+                None,
+                None,
+                Some(vec![ReasoningFull {
+                    type_of: Some(ReasoningFull::OPENAI_OUTPUT.into()),
+                    data: Some(r#"[{"type":"clock_call","call_id":"t"}]"#.into()),
+                    ..Default::default()
+                }]),
+                Default::default(),
+                vec![],
+                Some(MessagePhase::Commentary),
+            );
+        let bytes = serde_json::to_vec(&ContextRecord::from(&fixture)).unwrap();
+        let record: ContextRecord = serde_json::from_slice(&bytes).unwrap();
+        let actual = Context::try_from(record).unwrap();
+        assert_eq!(actual, fixture);
     }
 }

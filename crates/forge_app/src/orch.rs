@@ -231,13 +231,11 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                 DropReasoningOnlyMessages
                     .when(|_| model_id.as_str().to_lowercase().contains("claude")),
             );
+        let mut context = transformers.transform(context);
+        context.compact_threshold = self.agent.compact.token_threshold;
         let response = self
             .services
-            .chat_agent(
-                model_id,
-                transformers.transform(context),
-                Some(self.agent.provider.clone()),
-            )
+            .chat_agent(model_id, context, Some(self.agent.provider.clone()))
             .await?;
 
         // Always stream content deltas

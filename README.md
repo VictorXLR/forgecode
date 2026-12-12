@@ -342,11 +342,13 @@ FORGE_REASONING__EFFORT=persistent \
 forge -p "Trace a failing test, fix its cause, and rerun the affected suite."
 ```
 
-In the shell, select `gpt-6.3-astra` under OpenAI and choose `:reasoning-effort persistent`. Switch back to a fixed level such as `medium` before changing models. The Codex catalog also lists Astra for fixed-effort use where available.
+In the shell, select `gpt-6.3-astra` under OpenAI and choose `:reasoning-effort persistent`. Global `persistent` effort applies only to direct OpenAI GPT-6.3 Astra. Other models and sub-agents keep their own reasoning settings or use provider defaults. The Codex catalog also lists Astra for fixed-effort use where available.
 
 [Persistent reasoning](https://developers.openai.com/api/docs/guides/persistent-reasoning) is an opt-in Responses API beta. Forge sends the hosted clock and a 24-hour deadline without a fixed effort. Token costs can increase. The process must stay connected during a request. Existing request limits, tool permissions and timeouts still apply.
 
-Forge sets `store: false` on direct OpenAI Responses requests. In persistent mode the local conversation retains ordered model output, including encrypted reasoning, timing items and tool arguments. Treat exports and debug logs as sensitive. Keep the same model and setting when resuming. Forge stops on expiry, a broken stream or compaction that would discard the deadline. Start a fresh conversation or choose a fixed effort to continue after reaching a limit.
+Forge sets `store: false` on direct OpenAI Responses requests. In persistent mode the local conversation retains ordered model output, including encrypted reasoning, timing items and tool arguments. Treat exports and debug logs as sensitive. Keep the same model and setting when resuming. Expiry and interrupted streams still stop the run.
+
+Persistent requests use [OpenAI server-side compaction](https://developers.openai.com/api/docs/guides/compaction) at the agent’s effective token threshold (minimum 1,000 tokens). Forge replays from the latest encrypted compaction item, preserving the original deadline and subsequent tool results. Local compaction, including `:compact`, waits for that item before summarizing earlier history.
 
 ### Skills
 

@@ -128,6 +128,25 @@ impl ReasoningDetail {
     /// Ordered Responses output retained for stateless persistent reasoning.
     pub const OPENAI_OUTPUT: &str = "openai.responses.output";
 
+    /// Whether this output contains a complete provider compaction item.
+    pub fn has_openai_compaction(&self) -> bool {
+        self.is_openai_output()
+            && self
+                .data
+                .as_deref()
+                .filter(|data| data.contains("\"compaction\""))
+                .and_then(|data| serde_json::from_str::<Vec<serde_json::Value>>(data).ok())
+                .is_some_and(|items| items.iter().any(Self::is_compaction_item))
+    }
+
+    /// Only an encrypted compaction item can replace earlier input.
+    pub fn is_compaction_item(item: &serde_json::Value) -> bool {
+        item["type"] == "compaction"
+            && item["encrypted_content"]
+                .as_str()
+                .is_some_and(|s| !s.is_empty())
+    }
+
     /// Whether this detail is provider-private replay data.
     pub fn is_openai_output(&self) -> bool {
         self.type_of.as_deref() == Some(Self::OPENAI_OUTPUT)

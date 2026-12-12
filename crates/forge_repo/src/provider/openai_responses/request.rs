@@ -223,7 +223,17 @@ impl Replay {
         let mut instructions: Option<String> = None;
         let mut items: Vec<oai::InputItem> = Vec::new();
 
-        for entry in context.messages {
+        // Stateless replay can discard the prefix covered by the latest
+        // encrypted compaction item. Keep the request-level instructions.
+        let checkpoint = persistent
+            .then(|| context.latest_openai_compaction())
+            .flatten();
+        for (index, entry) in context.messages.into_iter().enumerate() {
+            if checkpoint.is_some_and(|start| index < start)
+                && !(instructions.is_none() && entry.has_role(Role::System))
+            {
+                continue;
+            }
             match entry.message {
                 ContextMessage::Text(message) => match message.role {
                     Role::System => {
@@ -253,7 +263,8 @@ impl Replay {
                             {
                                 let data =
                                     raw.data.as_deref().context("Missing persistent output")?;
-                                let output: Vec<serde_json::Value> = serde_json::from_str(data)?;
+                                let mut output: Vec<serde_json::Value> =
+                                    serde_json::from_str(data)?;
                                 let calls = output
                                     .iter()
                                     .filter(|i| i["type"] == "function_call")
@@ -267,6 +278,19 @@ impl Replay {
                                     calls.eq(expected),
                                     "Persistent tool history has changed"
                                 );
+                                if checkpoint == Some(index)
+                                    && let Some(offset) =
+                                        output.iter().rposition(ReasoningFull::is_compaction_item)
+                                {
+                                    // Tool results follow the entire response. Keep
+                                    // the group intact if pruning would orphan one.
+                                    if !output[..offset]
+                                        .iter()
+                                        .any(|item| item["type"] == "function_call")
+                                    {
+                                        output.drain(..offset);
+                                    }
+                                }
                                 self.0.push((items.len(), output));
                                 continue;
                             }
@@ -482,6 +506,8 @@ pub(super) fn openai_body(model: &str, context: ChatContext) -> anyhow::Result<V
         }
         _ => None,
     };
+    // The API enforces a minimum threshold of 1,000 tokens.
+    let threshold = context.compact_threshold.unwrap_or(100_000).max(1_000);
     let mut replay = Replay::default();
     let mut request = replay.build_request(context)?;
     request.model = Some(model.to_owned());
@@ -508,6 +534,7 @@ pub(super) fn openai_body(model: &str, context: ChatContext) -> anyhow::Result<V
     }
     let mut body = serde_json::to_value(request)?;
     if persistent {
+        body["context_management"] = json!([{"type":"compaction","compact_threshold":threshold}]);
         body["reasoning"] = json!({"experimental":{"persistent":{"deadline":"24h"}}});
         if body["tools"].is_null() {
             body["tools"] = json!([]);
@@ -1897,6 +1924,62 @@ mod tests {
         assert_eq!(format["schema"]["required"], json!(["title"]));
         assert_eq!(format["schema"]["additionalProperties"], false);
         assert!(actual.get("tools").is_none());
+        assert!(actual.get("context_management").is_none());
+    }
+
+    #[test]
+    fn persistent_request_replays_from_last_checkpoint_in_order() {
+        use forge_domain::{Effort, ReasoningConfig, ReasoningFull};
+        let output = json!([
+            {"type":"compaction","encrypted_content":"old"},
+            {"type":"compaction","encrypted_content":"latest"},
+            {"type":"configuration_update","id":"cfg"},
+            {"type":"reasoning_deadline","deadline":"unchanged","reason":"activated"},
+            {"type":"function_call","name":"read","arguments":"{}","call_id":"call_1"}
+        ]);
+        let fixture = ChatContext::default()
+            .compact_threshold(42000_usize)
+            .reasoning(ReasoningConfig::default().effort(Effort::Persistent))
+            .add_message(ContextMessage::system("Keep instructions"))
+            .add_message(ContextMessage::user("Already compacted", None))
+            .add_message(ContextMessage::assistant(
+                "",
+                None,
+                Some(vec![ReasoningFull {
+                    type_of: Some(ReasoningFull::OPENAI_OUTPUT.into()),
+                    data: Some(output.to_string()),
+                    ..Default::default()
+                }]),
+                Some(vec![fixture_tool_call("read", "call_1", "{}")]),
+            ))
+            .add_message(ContextMessage::tool_result(
+                forge_domain::ToolResult::new("read")
+                    .call_id(Some(ToolCallId::new("call_1")))
+                    .success("ok"),
+            ));
+        let bytes = super::openai_body("gpt-6.3-astra", fixture).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            actual["context_management"],
+            json!([{"type":"compaction","compact_threshold":42000}])
+        );
+        assert_eq!(actual["instructions"], "Keep instructions");
+        let input = actual["input"].as_array().unwrap();
+        assert_eq!(input.len(), 5);
+        assert_eq!(&input[..4], &output.as_array().unwrap()[1..]);
+        assert_eq!(input[4]["type"], "function_call_output");
+        assert_eq!(input[4]["call_id"], "call_1");
+    }
+
+    #[test]
+    fn persistent_compaction_respects_api_minimum() {
+        use forge_domain::{Effort, ReasoningConfig};
+        let fixture = ChatContext::default()
+            .compact_threshold(50_usize)
+            .reasoning(ReasoningConfig::default().effort(Effort::Persistent));
+        let bytes = super::openai_body("gpt-6.3-astra", fixture).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(actual["context_management"][0]["compact_threshold"], 1000);
     }
 
     #[test]

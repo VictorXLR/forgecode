@@ -832,6 +832,7 @@ impl TryFrom<ContextRecord> for Context {
             provider_routing: record.provider_routing,
             service_tier: record.service_tier,
             stream: record.stream,
+            compact_threshold: None,
             response_format: None,
         })
     }

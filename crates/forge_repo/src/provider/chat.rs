@@ -75,8 +75,7 @@ impl<F: EnvironmentInfra<Config = forge_config::ForgeConfig> + HttpInfra + Sync>
     ) -> ResultStream<ChatCompletionMessage, anyhow::Error> {
         let persistent = context.reasoning.as_ref().and_then(|r| r.effort.as_ref())
             == Some(&forge_domain::Effort::Persistent);
-        if persistent && (provider.id != ProviderId::OPENAI || model_id.as_str() != "gpt-6.3-astra")
-        {
+        if persistent && !provider.id.supports_persistent_reasoning(model_id) {
             anyhow::bail!(
                 "Persistent reasoning requires openai/gpt-6.3-astra. Select a fixed reasoning effort for other models."
             );

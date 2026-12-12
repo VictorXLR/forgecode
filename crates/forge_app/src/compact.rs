@@ -61,7 +61,21 @@ impl Compactor {
         mut context: Context,
         sequence: (usize, usize),
     ) -> anyhow::Result<Context> {
-        let (start, end) = sequence;
+        let (start, mut end) = sequence;
+        // Persistent runs use server-side compaction. A local summary may
+        // replace only history already covered by an encrypted checkpoint.
+        // Preserve the checkpoint, its deadline and every subsequent tool pair.
+        let persistent = context.reasoning.as_ref().and_then(|r| r.effort.as_ref())
+            == Some(&forge_domain::Effort::Persistent);
+        if persistent {
+            let Some(checkpoint) = context.latest_openai_compaction() else {
+                return Ok(context);
+            };
+            if checkpoint <= start {
+                return Ok(context);
+            }
+            end = end.min(checkpoint - 1);
+        }
 
         // The sequence from the original message that needs to be compacted
         // Filter out droppable messages (e.g., attachments) from compaction
@@ -85,16 +99,6 @@ impl Compactor {
                 Vec::new()
             });
 
-        // Summarizing a live persistent turn would lose its original UTC cutoff
-        // and silently start a fresh 24-hour budget on the next tool result.
-        if context.reasoning.as_ref().and_then(|r| r.effort.as_ref())
-            == Some(&forge_domain::Effort::Persistent)
-            && compaction_sequence.iter().any(|entry| matches!(&entry.message,
-                ContextMessage::Text(msg) if msg.reasoning_details.iter().flatten().any(|d| d.is_openai_output())))
-        {
-            anyhow::bail!("Cannot compact persistent reasoning history. Start a new conversation or switch to fixed reasoning effort.");
-        }
-
         // Create a temporary context for the sequence to generate summary
         let sequence_context = Context::default().messages(compaction_sequence.clone());
 
@@ -106,7 +110,7 @@ impl Compactor {
 
         info!(
             sequence_start = sequence.0,
-            sequence_end = sequence.1,
+            sequence_end = end,
             sequence_length = compaction_sequence.len(),
             "Created context compaction summary"
         );
@@ -162,10 +166,13 @@ impl Compactor {
             .splice(start..=end, std::iter::once(summary_entry));
 
         // Remove all droppable messages from the context
-        context.messages.retain(|msg| !msg.is_droppable());
+        if !persistent {
+            context.messages.retain(|msg| !msg.is_droppable());
+        }
 
         // Inject preserved reasoning into first assistant message (if empty)
-        if let Some(reasoning) = reasoning_details
+        if !persistent
+            && let Some(reasoning) = reasoning_details
             && let Some(ContextMessage::Text(msg)) = context
                 .messages
                 .iter_mut()
@@ -198,23 +205,50 @@ mod tests {
         env.cwd(std::path::PathBuf::from("/test/working/dir"))
     }
 
+    fn persistent_message(output: &str) -> ContextMessage {
+        use forge_domain::ReasoningFull;
+        ContextMessage::assistant(
+            "working",
+            None,
+            Some(vec![ReasoningFull {
+                type_of: Some(ReasoningFull::OPENAI_OUTPUT.into()),
+                data: Some(output.into()),
+                ..Default::default()
+            }]),
+            None,
+        )
+    }
+
     #[test]
-    fn compaction_protects_persistent_deadlines() {
-        use forge_domain::{Effort, ReasoningConfig, ReasoningFull};
+    fn auto_compaction_waits_for_encrypted_checkpoint_without_stopping() {
+        use forge_domain::{Effort, ReasoningConfig};
         let fixture = Context::default()
             .reasoning(ReasoningConfig::default().effort(Effort::Persistent))
-            .add_message(ContextMessage::assistant(
-                "working",
-                None,
-                Some(vec![ReasoningFull {
-                    type_of: Some(ReasoningFull::OPENAI_OUTPUT.into()),
-                    ..Default::default()
-                }]),
-                None,
+            .add_message(persistent_message(
+                r#"[{"type":"reasoning_deadline","deadline":"original"}]"#,
+            ))
+            .add_message(persistent_message(
+                r#"[{"type":"compaction","encrypted_content":""}]"#,
             ));
         let compactor = Compactor::new(Compact::new(), test_environment());
-        let actual = compactor.compress_single_sequence(fixture, (0, 0));
-        assert!(actual.is_err());
+        let actual = compactor.compact(fixture.clone(), false).unwrap();
+        assert_eq!(actual, fixture);
+    }
+
+    #[test]
+    fn auto_compaction_keeps_latest_checkpoint_and_live_tail() {
+        use forge_domain::{Effort, ReasoningConfig};
+        let fixture = Context::default()
+            .reasoning(ReasoningConfig::default().effort(Effort::Persistent))
+            .add_message(persistent_message(r#"[{"type":"compaction","encrypted_content":"old"}]"#))
+            .add_message(persistent_message(r#"[{"type":"reasoning","encrypted_content":"prior"}]"#))
+            .add_message(persistent_message(r#"[{"type":"compaction","encrypted_content":"new"},{"type":"reasoning_deadline","deadline":"original"}]"#))
+            .add_message(persistent_message(r#"[{"type":"reasoning","encrypted_content":"live"}]"#));
+        let compactor = Compactor::new(Compact::new(), test_environment());
+        let actual = compactor.compact(fixture.clone(), false).unwrap();
+        assert_eq!(actual.messages.len(), 3);
+        assert_eq!(&actual.messages[1..], &fixture.messages[2..]);
+        assert_eq!(compactor.compact(actual.clone(), false).unwrap(), actual);
     }
 
     #[test]

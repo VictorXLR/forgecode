@@ -44,6 +44,11 @@ pub enum ProviderType {
 pub struct ProviderId(Cow<'static, str>);
 
 impl ProviderId {
+    /// Whether this provider and model accept the persistent reasoning beta.
+    pub fn supports_persistent_reasoning(&self, model: &ModelId) -> bool {
+        *self == Self::OPENAI && model.as_str() == "gpt-6.3-astra"
+    }
+
     // Built-in provider constants
     pub const FORGE: ProviderId = ProviderId(Cow::Borrowed("forge"));
     pub const OPENAI: ProviderId = ProviderId(Cow::Borrowed("openai"));

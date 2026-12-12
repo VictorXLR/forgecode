@@ -431,12 +431,25 @@ pub struct Context {
     /// specified.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stream: Option<bool>,
+    /// Effective token threshold for provider-managed compaction. Recomputed
+    /// from the active agent on each request, never persisted in history.
+    #[serde(skip)]
+    pub compact_threshold: Option<usize>,
     /// Response format for structured output (JSON schema)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_format: Option<ResponseFormat>,
 }
 
 impl Context {
+    /// Index of the latest assistant output that supersedes earlier replay.
+    pub fn latest_openai_compaction(&self) -> Option<usize> {
+        self.messages.iter().rposition(|entry| {
+            matches!(&entry.message, ContextMessage::Text(msg)
+                if msg.role == Role::Assistant && msg.reasoning_details.iter().flatten()
+                    .any(ReasoningFull::has_openai_compaction))
+        })
+    }
+
     pub fn accumulate_usage(&self) -> Option<Usage> {
         self.messages
             .iter()

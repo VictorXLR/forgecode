@@ -2150,12 +2150,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn persistent_tool_round_trip_replays_ordered_output() {
+    async fn persistent_tool_round_trip_replays_ordered_output_after_restart() {
+        use std::sync::Arc;
+
         use super::super::request::openai_body;
         use forge_domain::{
-            Context, ContextMessage, Effort, ReasoningConfig, ResultStreamExt, ToolResult,
+            Context, ContextMessage, Conversation, ConversationRepository, Effort, ReasoningConfig,
+            ResultStreamExt, ToolResult, WorkspaceHash,
         };
         use serde_json::json;
+
+        use crate::conversation::ConversationRepositoryImpl;
+        use crate::database::{DatabasePool, PoolConfig};
 
         let output = json!([
             {"type":"reasoning_deadline","id":"rd","deadline":"2026-12-08T14:00:00Z","reason":"activated"},
@@ -2194,7 +2200,23 @@ mod tests {
                 vec![(message.tool_calls[0].clone(), result)],
                 message.phase,
             );
-        let bytes = openai_body("gpt-6.3-astra", context).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("forge.db");
+        let open_repository = || {
+            let pool = DatabasePool::try_from(PoolConfig::new(database.clone())).unwrap();
+            ConversationRepositoryImpl::new(Arc::new(pool), WorkspaceHash::new(0))
+        };
+
+        let conversation = Conversation::generate().context(context);
+        let id = conversation.id;
+        {
+            let repository = open_repository();
+            repository.upsert_conversation(conversation).await.unwrap();
+        }
+
+        let repository = open_repository();
+        let resumed = repository.get_conversation(&id).await.unwrap().unwrap();
+        let bytes = openai_body("gpt-6.3-astra", resumed.context.unwrap()).unwrap();
         let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         let input = actual["input"].as_array().unwrap();
         assert_eq!(input.len(), 9);

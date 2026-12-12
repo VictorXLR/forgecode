@@ -64,6 +64,7 @@ impl<F: ProviderRepository + EnvironmentInfra<Config = forge_config::ForgeConfig
                 forge_config::Effort::High => Effort::High,
                 forge_config::Effort::XHigh => Effort::XHigh,
                 forge_config::Effort::Max => Effort::Max,
+                forge_config::Effort::Persistent => Effort::Persistent,
             }))
     }
 

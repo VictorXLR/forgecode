@@ -532,9 +532,14 @@
           "const": "xhigh"
         },
         {
-          "description": "Maximum reasoning effort; only available on select Anthropic models.",
+          "description": "Maximum reasoning effort on supported models.",
           "type": "string",
           "const": "max"
+        },
+        {
+          "description": "Persistent reasoning on OpenAI GPT-6.3 Astra (24-hour deadline).",
+          "type": "string",
+          "const": "persistent"
         }
       ]
     },

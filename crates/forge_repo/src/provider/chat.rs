@@ -73,6 +73,28 @@ impl<F: EnvironmentInfra<Config = forge_config::ForgeConfig> + HttpInfra + Sync>
         context: Context,
         provider: Provider<Url>,
     ) -> ResultStream<ChatCompletionMessage, anyhow::Error> {
+        let persistent = context.reasoning.as_ref().and_then(|r| r.effort.as_ref())
+            == Some(&forge_domain::Effort::Persistent);
+        if persistent && (provider.id != ProviderId::OPENAI || model_id.as_str() != "gpt-6.3-astra")
+        {
+            anyhow::bail!(
+                "Persistent reasoning requires openai/gpt-6.3-astra. Select a fixed reasoning effort for other models."
+            );
+        }
+        let mut context = context;
+        if !persistent {
+            // Never forward the private output transcript to another provider.
+            for entry in &mut context.messages {
+                if let forge_domain::ContextMessage::Text(message) = &mut entry.message
+                    && let Some(details) = &mut message.reasoning_details
+                {
+                    details.retain(|detail| !detail.is_openai_output());
+                    if details.is_empty() {
+                        message.reasoning_details = None;
+                    }
+                }
+            }
+        }
         self.router.chat(model_id, context, provider).await
     }
 

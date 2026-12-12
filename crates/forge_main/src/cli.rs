@@ -215,7 +215,7 @@ pub enum SelectCommand {
     /// Select a reasoning effort level interactively.
     ///
     /// Prints the selected effort level (none, minimal, low, medium, high,
-    /// xhigh, max) on stdout. Prints nothing if the user cancels.
+    /// xhigh, max, persistent) on stdout. Prints nothing if the user cancels.
     ReasoningEffort {
         /// Initial query text pre-filled in the search box.
         #[arg(long, short = 'q')]
@@ -701,7 +701,7 @@ pub enum ConfigSetField {
     },
     /// Set the reasoning effort level applied to all agents.
     ReasoningEffort {
-        /// Effort level: none, minimal, low, medium, high, xhigh, max.
+        /// Effort level: none, minimal, low, medium, high, xhigh, max, persistent.
         effort: Effort,
     },
     /// Set the OpenAI service tier applied to all agents.

@@ -149,7 +149,7 @@ impl TryFrom<forge_domain::Context> for Request {
             // `output_config.effort`.
             let output_config = reasoning.effort.and_then(|effort| {
                 let output_effort = match effort {
-                    forge_domain::Effort::None => return None,
+                    forge_domain::Effort::None | forge_domain::Effort::Persistent => return None,
                     forge_domain::Effort::Minimal | forge_domain::Effort::Low => OutputEffort::Low,
                     forge_domain::Effort::Medium => OutputEffort::Medium,
                     forge_domain::Effort::High => OutputEffort::High,

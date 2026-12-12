@@ -165,6 +165,7 @@ impl AgentExt for Agent {
                     ConfigEffort::High => Effort::High,
                     ConfigEffort::XHigh => Effort::XHigh,
                     ConfigEffort::Max => Effort::Max,
+                    ConfigEffort::Persistent => Effort::Persistent,
                 }),
                 max_tokens: config_reasoning.max_tokens,
                 exclude: config_reasoning.exclude,

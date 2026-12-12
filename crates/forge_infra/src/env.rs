@@ -58,6 +58,7 @@ fn apply_config_op(fc: &mut ForgeConfig, op: ConfigOperation) {
                 forge_domain::Effort::High => forge_config::Effort::High,
                 forge_domain::Effort::XHigh => forge_config::Effort::XHigh,
                 forge_domain::Effort::Max => forge_config::Effort::Max,
+                forge_domain::Effort::Persistent => forge_config::Effort::Persistent,
             });
             let reasoning = fc
                 .reasoning

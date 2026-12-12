@@ -43,11 +43,11 @@ pub(super) enum ResponsesStreamEvent {
         cost: f64,
     },
 
-    /// Codex backend `response.completed` event. The Codex backend omits
-    /// required `oai::Response` fields (e.g. `output`) on this event, so it
-    /// cannot be parsed via the generic `oai::ResponseStreamEvent`. We
-    /// deserialize only `end_turn` (backend-only continue-turn signal); other
-    /// data (output items, usage) arrives via earlier streaming events.
+    /// Completed items carry the final ciphertext even on sparse Codex streams.
+    #[serde(rename = "response.output_item.done")]
+    OutputDone { item: serde_json::Value },
+
+    /// Both full Responses and sparse Codex completion envelopes.
     #[serde(rename = "response.completed")]
     ResponseCompleted { response: ResponseCompletedPayload },
 
@@ -102,11 +102,11 @@ pub(super) enum StreamItem {
     Message(Box<ChatCompletionMessage>),
 }
 
-/// Payload of the Codex `response.completed` event. The Codex backend omits
-/// required `oai::Response` fields (e.g. `output`), so we deserialize only
-/// `end_turn` (backend-only continue-turn signal).
+/// Optional output accommodates sparse Codex completion events.
 #[derive(Debug, Deserialize)]
 pub(super) struct ResponseCompletedPayload {
+    #[serde(default)]
+    output: Option<Vec<serde_json::Value>>,
     #[serde(default)]
     pub end_turn: Option<bool>,
     #[serde(default)]
@@ -278,14 +278,38 @@ struct CodexStreamState {
     /// Spark model sends arguments only in the `done` event), we must emit
     /// them from the `done` handler.
     received_toolcall_deltas: HashSet<ToolCallIndex>,
+    encrypted_ids: HashSet<String>,
+}
+
+impl CodexStreamState {
+    // Full envelopes may repeat items already delivered via output_item.done.
+    fn deduplicate_encrypted_items(&mut self, message: &mut ChatCompletionMessage) {
+        let Some(details) = &mut message.reasoning_details else {
+            return;
+        };
+        details.retain_mut(|detail| {
+            let forge_domain::Reasoning::Full(items) = detail else {
+                return true;
+            };
+            items.retain(|item| {
+                item.type_of.as_deref() != Some("reasoning.encrypted")
+                    || item
+                        .id
+                        .as_ref()
+                        .is_none_or(|id| self.encrypted_ids.insert(id.clone()))
+            });
+            !items.is_empty()
+        });
+        if details.is_empty() {
+            message.reasoning_details = None;
+        }
+    }
 }
 
 /// Retains only reasoning details that carry `encrypted_content` data.
 ///
 /// During streaming, reasoning text and summary parts are already emitted
-/// via delta events. However, `encrypted_content` (type `reasoning.encrypted`)
-/// is only available in the final `ResponseCompleted`/`ResponseIncomplete`
-/// event. This function filters out text/summary reasoning details (which would
+/// via delta events. This filters out text/summary reasoning details (which would
 /// be duplicated) and keeps only the encrypted content entries that are
 /// required for stateless multi-turn reasoning replay.
 fn retain_encrypted_reasoning_details(
@@ -307,6 +331,160 @@ fn retain_encrypted_reasoning_details(
     } else {
         Some(encrypted)
     }
+}
+
+/// Prevent the orchestrator from executing partial calls if a persistent
+/// stream disconnects before delivering the replay transcript.
+pub(super) fn require_completion(
+    stream: BoxStream<StreamItem, anyhow::Error>,
+) -> BoxStream<StreamItem, anyhow::Error> {
+    Box::pin(futures::stream::unfold(Some(stream), |state| async move {
+        let mut stream = state?;
+        let item = stream.next().await.unwrap_or_else(|| {
+            Err(anyhow::anyhow!(
+                "Persistent stream ended before response.completed"
+            ))
+        });
+        let complete = match &item {
+            Err(_) => true,
+            Ok(StreamItem::Message(msg)) => msg
+                .reasoning_details
+                .iter()
+                .flatten()
+                .filter_map(|detail| detail.as_full())
+                .flatten()
+                .any(|d| d.is_openai_output()),
+            _ => false,
+        };
+        Some((item, (!complete).then_some(stream)))
+    }))
+}
+
+/// Decode both HTTP transports identically. Never expose raw SSE payloads
+/// (which may include private tool arguments) in parse errors.
+pub(super) fn decode_event(data: &str, persistent: bool) -> Option<anyhow::Result<StreamItem>> {
+    use ResponsesStreamEvent as Event;
+    if matches!(data, "" | "[DONE]") {
+        return None;
+    }
+    let event = match serde_json::from_str::<Event>(data) {
+        Ok(event) => event,
+        Err(e) => {
+            return Some(Err(
+                anyhow::Error::from(e).context("Invalid Responses SSE event")
+            ));
+        }
+    };
+    let message = match event {
+        Event::Keepalive { .. } | Event::Unknown(_) => return None,
+        // In persistent mode only execute calls from the authoritative output
+        // array. Partial arguments may have been interrupted or repeated.
+        Event::Response(event)
+            if persistent
+                && matches!(
+                    *event,
+                    oai::ResponseStreamEvent::ResponseOutputItemAdded(_)
+                        | oai::ResponseStreamEvent::ResponseFunctionCallArgumentsDelta(_)
+                        | oai::ResponseStreamEvent::ResponseFunctionCallArgumentsDone(_)
+                ) =>
+        {
+            return None;
+        }
+        Event::Response(event) => return Some(Ok(StreamItem::Event(event))),
+        Event::Ping { cost } => ChatCompletionMessage::assistant(Content::part(""))
+            .usage(Usage { cost: Some(cost), ..Default::default() }),
+        Event::ResponseIncomplete { response } => {
+            return Some(Err(into_response_incomplete_error(
+                response.incomplete_details.map(|details| details.reason),
+            )));
+        }
+        Event::OutputDone { item } => {
+            if persistent || !matches!(item["type"].as_str(), Some("reasoning" | "message")) {
+                return None;
+            }
+            let message = replay_metadata(ChatCompletionMessage::default(), &[item]);
+            if message.phase.is_none() && message.reasoning_details.is_none() {
+                return None;
+            }
+            message
+        }
+        Event::ResponseCompleted { mut response } => {
+            let output = response.output.take().unwrap_or_default();
+            let mut message = into_response_completed_message(response);
+            if persistent {
+                if output.is_empty() {
+                    return Some(Err(anyhow::anyhow!(
+                        "Persistent response missing ordered output"
+                    )));
+                }
+                // Preserve even SDK-unknown timing items exactly in output order.
+                message.phase = last_phase(&output);
+                for item in output.iter().filter(|item| item["type"] == "function_call") {
+                    let call = match oai::FunctionToolCall::deserialize(item) {
+                        Ok(call) => call,
+                        Err(error) => return Some(Err(error.into())),
+                    };
+                    if call
+                        .status
+                        .is_some_and(|status| status != oai::OutputStatus::Completed)
+                    {
+                        return Some(Err(anyhow::anyhow!("Incomplete persistent tool call")));
+                    }
+                    message = message.add_tool_call(ToolCall::Part(ToolCallPart {
+                        call_id: Some(ToolCallId::new(call.call_id)),
+                        name: Some(ToolName::new(call.name)),
+                        arguments_part: call.arguments,
+                        thought_signature: None,
+                    }));
+                }
+                message.add_reasoning_detail(forge_domain::Reasoning::Full(vec![
+                    forge_domain::ReasoningFull {
+                        type_of: Some(forge_domain::ReasoningFull::OPENAI_OUTPUT.into()),
+                        data: Some(serde_json::Value::Array(output).to_string()),
+                        ..Default::default()
+                    },
+                ]))
+            } else {
+                replay_metadata(message, &output)
+            }
+        }
+    };
+    Some(Ok(StreamItem::Message(Box::new(message))))
+}
+
+fn last_phase(output: &[serde_json::Value]) -> Option<MessagePhase> {
+    output
+        .iter()
+        .rev()
+        .filter(|item| item["type"] == "message")
+        .find_map(|item| match item["phase"].as_str()? {
+            "commentary" => Some(MessagePhase::Commentary),
+            "final_answer" => Some(MessagePhase::FinalAnswer),
+            _ => None,
+        })
+}
+
+fn replay_metadata(
+    mut message: ChatCompletionMessage,
+    output: &[serde_json::Value],
+) -> ChatCompletionMessage {
+    message.phase = last_phase(output);
+    for item in output {
+        if item["type"] == "reasoning"
+            && let Some(id) = item["id"].as_str().filter(|s| !s.is_empty())
+            && let Some(data) = item["encrypted_content"].as_str().filter(|s| !s.is_empty())
+        {
+            message = message.add_reasoning_detail(forge_domain::Reasoning::Full(vec![
+                forge_domain::ReasoningFull {
+                    id: Some(id.into()),
+                    data: Some(data.into()),
+                    type_of: Some("reasoning.encrypted".into()),
+                    ..Default::default()
+                },
+            ]));
+        }
+    }
+    message
 }
 
 /// Builds the terminal `ChatCompletionMessage` for a `response.completed`
@@ -360,7 +538,10 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
             self.scan(CodexStreamState::default(), move |state, item| {
                 futures::future::ready({
                     let item = match item {
-                        Ok(StreamItem::Message(msg)) => Some(Ok(*msg)),
+                        Ok(StreamItem::Message(mut msg)) => {
+                            state.deduplicate_encrypted_items(&mut msg);
+                            Some(Ok(*msg))
+                        }
                         Ok(StreamItem::Event(event)) => match *event {
                             oai::ResponseStreamEvent::ResponseOutputTextDelta(delta) => Some(Ok(
                                 ChatCompletionMessage::assistant(Content::part(delta.delta)),
@@ -384,6 +565,7 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
                                         forge_domain::ReasoningPart {
                                             text: Some(delta.delta),
                                             id: Some(delta.item_id),
+                                            index: i32::try_from(delta.summary_index).ok(),
                                             type_of: Some("reasoning.summary".to_string()),
                                             ..Default::default()
                                         },
@@ -405,6 +587,9 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
                                         // Otherwise, wait for deltas or done
                                         // event.
                                         if !call.arguments.is_empty() {
+                                            state
+                                                .received_toolcall_deltas
+                                                .insert(added.output_index.into());
                                             Some(Ok(ChatCompletionMessage::default()
                                                 .add_tool_call(ToolCall::Part(ToolCallPart {
                                                     call_id: Some(tool_call_id),
@@ -426,9 +611,11 @@ impl IntoDomain for BoxStream<StreamItem, anyhow::Error> {
                                 }
                             }
                             oai::ResponseStreamEvent::ResponseFunctionCallArgumentsDelta(delta) => {
-                                state
-                                    .received_toolcall_deltas
-                                    .insert(delta.output_index.into());
+                                if !delta.delta.is_empty() {
+                                    state
+                                        .received_toolcall_deltas
+                                        .insert(delta.output_index.into());
+                                }
                                 let (call_id, name) = state
                                     .output_index_to_tool_call
                                     .get(&(delta.output_index.into()))
@@ -1187,6 +1374,7 @@ mod tests {
             actual.reasoning_details,
             Some(vec![Reasoning::Part(vec![forge_domain::ReasoningPart {
                 text: Some("summary...".to_string()),
+                index: Some(0),
                 id: Some("item_1".to_string()),
                 type_of: Some("reasoning.summary".to_string()),
                 ..Default::default()
@@ -1925,5 +2113,117 @@ mod tests {
         assert_eq!(usage.completion_tokens, TokenCount::Actual(381));
 
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn replay_done_items_once_with_sparse_or_full_completion() {
+        use forge_domain::ResultStreamExt;
+        use serde_json::json;
+
+        let item = json!({"type":"reasoning","id":"rs_1","encrypted_content":"cipher"});
+        for response in [json!({}), json!({"output":[item]})] {
+            let fixture = [
+                json!({"type":"response.output_item.done","item":item}),
+                json!({"type":"response.output_item.done","item":{"type":"message","phase":"commentary"}}),
+                json!({"type":"response.completed","response":response}),
+            ];
+            let stream: ResponseStream = Box::pin(tokio_stream::iter(
+                fixture
+                    .into_iter()
+                    .filter_map(|event| decode_event(&event.to_string(), false)),
+            ));
+            let actual = stream
+                .into_domain()
+                .unwrap()
+                .into_full(false)
+                .await
+                .unwrap();
+            let expected = ReasoningFull {
+                id: Some("rs_1".into()),
+                type_of: Some("reasoning.encrypted".into()),
+                data: Some("cipher".into()),
+                ..Default::default()
+            };
+            assert_eq!(actual.reasoning_details, Some(vec![expected]));
+            assert_eq!(actual.phase, Some(MessagePhase::Commentary));
+        }
+    }
+
+    #[tokio::test]
+    async fn persistent_tool_round_trip_replays_ordered_output() {
+        use super::super::request::openai_body;
+        use forge_domain::{
+            Context, ContextMessage, Effort, ReasoningConfig, ResultStreamExt, ToolResult,
+        };
+        use serde_json::json;
+
+        let output = json!([
+            {"type":"reasoning_deadline","id":"rd","deadline":"2026-12-08T14:00:00Z","reason":"activated"},
+            {"type":"current_time_reminder","id":"ctr","current_time":"2026-12-07T14:00:00Z"},
+            {"type":"reasoning","id":"rs","encrypted_content":"opaque","summary":[]},
+            {"type":"clock_call","id":"cc","call_id":"t"},
+            {"type":"clock_call_output","id":"co","call_id":"t","output":"2026-12-07T14:20:00Z"},
+            {"type":"message","id":"msg","role":"assistant","phase":"commentary","content":[]},
+            {"type":"function_call","id":"fc","call_id":"call_1","name":"read","arguments":"{}"}
+        ]);
+        let completed = json!({"type":"response.completed","response":{"output":output}});
+        let stream: ResponseStream = Box::pin(tokio_stream::iter([decode_event(
+            &completed.to_string(),
+            true,
+        )
+        .unwrap()]));
+        let message = require_completion(stream)
+            .into_domain()
+            .unwrap()
+            .into_full(false)
+            .await
+            .unwrap();
+        let result = ToolResult::new("read")
+            .call_id(Some(ToolCallId::new("call_1")))
+            .success("ok");
+        let context = Context::default()
+            .reasoning(ReasoningConfig::default().effort(Effort::Persistent))
+            .add_message(ContextMessage::user("Inspect", None))
+            .add_tool(forge_domain::ToolDefinition::new("read"))
+            .append_message(
+                message.content,
+                None,
+                None,
+                message.reasoning_details,
+                message.usage,
+                vec![(message.tool_calls[0].clone(), result)],
+                message.phase,
+            );
+        let bytes = openai_body("gpt-6.3-astra", context).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let input = actual["input"].as_array().unwrap();
+        assert_eq!(input.len(), 9);
+        assert_eq!(&input[1..8], output.as_array().unwrap().as_slice());
+        assert_eq!(input[8]["type"], "function_call_output");
+        assert_eq!(input[8]["call_id"], "call_1");
+        assert_eq!(
+            actual["reasoning"],
+            json!({"experimental":{"persistent":{"deadline":"24h"}}})
+        );
+        assert_eq!(actual["store"], false);
+        assert_eq!(actual["include"], json!(["reasoning.encrypted_content"]));
+        assert_eq!(actual["tools"][0]["name"], "read");
+        assert_eq!(actual["tools"][1], json!({"type":"clock"}));
+    }
+
+    #[tokio::test]
+    async fn persistent_disconnect_and_expiry_fail_closed() {
+        let fixture: ResponseStream = Box::pin(tokio_stream::empty());
+        let actual = require_completion(fixture)
+            .into_domain()
+            .unwrap()
+            .next()
+            .await
+            .unwrap();
+        assert!(actual.is_err());
+
+        let expired = r#"{"type":"response.incomplete","response":{"incomplete_details":{"reason":"reasoning_deadline_exceeded"}}}"#;
+        let actual = decode_event(expired, true).unwrap().err().unwrap();
+        assert!(actual.to_string().contains("reasoning_deadline_exceeded"));
     }
 }

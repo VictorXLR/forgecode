@@ -87,8 +87,10 @@ pub enum Effort {
     High,
     /// Extra-high reasoning effort (OpenAI / OpenRouter).
     XHigh,
-    /// Maximum reasoning effort; only available on select Anthropic models.
+    /// Maximum reasoning effort on supported models.
     Max,
+    /// Persistent reasoning on OpenAI GPT-6.3 Astra (24-hour deadline).
+    Persistent,
 }
 
 /// Estimates the token count from a string representation

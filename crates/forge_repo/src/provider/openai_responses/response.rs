@@ -46,8 +46,8 @@ pub(super) enum ResponsesStreamEvent {
     /// Codex backend `response.completed` event. The Codex backend omits
     /// required `oai::Response` fields (e.g. `output`) on this event, so it
     /// cannot be parsed via the generic `oai::ResponseStreamEvent`. We
-    /// deserialize only `end_turn` (backend-only continue-turn signal); other
-    /// data (output items, usage) arrives via earlier streaming events.
+    /// deserialize terminal metadata, including replay fields when the server
+    /// supplies the full output.
     #[serde(rename = "response.completed")]
     ResponseCompleted { response: ResponseCompletedPayload },
 
@@ -103,14 +103,30 @@ pub(super) enum StreamItem {
 }
 
 /// Payload of the Codex `response.completed` event. The Codex backend omits
-/// required `oai::Response` fields (e.g. `output`), so we deserialize only
-/// `end_turn` (backend-only continue-turn signal).
+/// required `oai::Response` fields (e.g. `output`), so every field is optional.
 #[derive(Debug, Deserialize)]
 pub(super) struct ResponseCompletedPayload {
     #[serde(default)]
     pub end_turn: Option<bool>,
     #[serde(default)]
     pub usage: Option<oai::ResponseUsage>,
+    #[serde(default)]
+    output: Vec<CompletedReplayItem>,
+}
+
+/// The terminal output fields used to replay a normal Responses turn.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum CompletedReplayItem {
+    Message {
+        phase: Option<oai::MessagePhase>,
+    },
+    Reasoning {
+        id: Option<String>,
+        encrypted_content: Option<String>,
+    },
+    #[serde(other)]
+    Other,
 }
 
 /// Payload of the Codex `response.incomplete` event. Carries the
@@ -318,6 +334,24 @@ pub(super) fn into_response_completed_message(
     let mut message = ChatCompletionMessage::default();
     if let Some(usage) = payload.usage {
         message = message.usage(usage.into_domain());
+    }
+    for item in payload.output {
+        match item {
+            CompletedReplayItem::Message { phase: Some(phase) } => {
+                message.phase = Some(phase.into_domain());
+            }
+            CompletedReplayItem::Reasoning { id, encrypted_content: Some(data) } => {
+                message = message.add_reasoning_detail(forge_domain::Reasoning::Full(vec![
+                    forge_domain::ReasoningFull {
+                        id,
+                        data: Some(data),
+                        type_of: Some("reasoning.encrypted".to_string()),
+                        ..Default::default()
+                    },
+                ]));
+            }
+            _ => {}
+        }
     }
     if payload.end_turn == Some(false) {
         // Server explicitly asks to continue the turn; leave finish_reason
@@ -1797,6 +1831,39 @@ mod tests {
             }
             other => panic!("Expected Ping, got {:?}", other),
         }
+    }
+
+    #[test]
+    fn test_response_completed_preserves_replay_metadata() {
+        let fixture = serde_json::json!({
+            "type": "response.completed",
+            "response": {
+                "output": [
+                    {"type": "reasoning", "id": "rs_1", "encrypted_content": "test_blob"},
+                    {"type": "message", "phase": "final_answer"},
+                    {"type": "future_item"}
+                ]
+            }
+        });
+        let ResponsesStreamEvent::ResponseCompleted { response } =
+            serde_json::from_value(fixture).unwrap()
+        else {
+            panic!("Expected a response.completed event");
+        };
+        let actual = super::into_response_completed_message(response);
+
+        let expected = vec![forge_domain::ReasoningFull {
+            id: Some("rs_1".to_string()),
+            data: Some("test_blob".to_string()),
+            type_of: Some("reasoning.encrypted".to_string()),
+            ..Default::default()
+        }];
+        let details = actual.reasoning_details.unwrap();
+        assert_eq!(details.len(), 1);
+        assert_eq!(details[0].as_full().unwrap(), &expected);
+        assert_eq!(actual.phase, Some(forge_domain::MessagePhase::FinalAnswer));
+        assert_eq!(actual.finish_reason, Some(FinishReason::Stop));
+        assert!(actual.content.is_none());
     }
 
     #[test]

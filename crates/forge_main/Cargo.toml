@@ -39,6 +39,7 @@ colored.workspace = true
 anyhow.workspace = true
 derive_setters.workspace = true
 lazy_static.workspace = true
+ratatui.workspace = true
 rustyline.workspace = true
 nu-ansi-term.workspace = true
 tracing.workspace = true

@@ -344,6 +344,16 @@ pub struct ForgeConfig {
     /// user or assistant turns (e.g. vLLM, NVIDIA NIM).
     #[serde(default)]
     pub merge_system_messages: bool,
+
+    /// Enables the `:dynamic` runtime option.
+    ///
+    /// When set to `true`, the `:dynamic` command opens a full-screen terminal
+    /// window where the context (agent and compaction budget) and sight
+    /// (permission prompts and how much of files, searches, web pages and the
+    /// workspace each tool call shows) of a new session are chosen before it
+    /// starts. Defaults to `false`, which leaves `:dynamic` inert.
+    #[serde(default)]
+    pub dynamic_runtime: bool,
 }
 
 impl ForgeConfig {
@@ -522,5 +532,25 @@ models = "http://example.com/v1/models"
             .unwrap();
 
         assert_eq!(actual.auto_install_vscode_extension, false);
+    }
+
+    #[test]
+    fn test_dynamic_runtime_defaults_to_false() {
+        let actual = ConfigReader::default().read_defaults().build().unwrap();
+
+        assert_eq!(actual.dynamic_runtime, false);
+    }
+
+    #[test]
+    fn test_dynamic_runtime_can_be_enabled() {
+        let toml = "dynamic_runtime = true\n";
+
+        let actual = ConfigReader::default()
+            .read_defaults()
+            .read_toml(toml)
+            .build()
+            .unwrap();
+
+        assert_eq!(actual.dynamic_runtime, true);
     }
 }

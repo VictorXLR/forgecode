@@ -71,6 +71,11 @@
         "null"
       ]
     },
+    "dynamic_runtime": {
+      "description": "Enables the `:dynamic` runtime option.\n\nWhen set to `true`, the `:dynamic` command opens a full-screen terminal\nwindow where the context (agent and compaction budget) and sight\n(permission prompts and how much of files, searches, web pages and the\nworkspace each tool call shows) of a new session are chosen before it\nstarts. Defaults to `false`, which leaves `:dynamic` inert.",
+      "type": "boolean",
+      "default": false
+    },
     "http": {
       "description": "HTTP client settings including proxy, TLS, and timeout configuration.",
       "anyOf": [

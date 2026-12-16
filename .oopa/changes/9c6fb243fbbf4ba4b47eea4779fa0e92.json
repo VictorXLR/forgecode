@@ -1,0 +1,10 @@
+{
+  "id": "9c6fb243fbbf4ba4b47eea4779fa0e92",
+  "time": "2026-12-16T08:49:36Z",
+  "kind": "added",
+  "summary": "New built-in agent helios: forge's tools, 1000 requests and 12 tool failures per turn, and a prompt that keeps working until the task is verified",
+  "agent": "claude",
+  "details": "Pick it with :agent, :agent-helios, :helios in the zsh plugin, or --agent helios. Its own limits override the global max_requests_per_turn and max_tool_failure_per_turn, as for any agent. It goes through the same permission policies, restricted mode and sandbox as other agents, and the subagents setting controls its task tool as it does for forge. max_turns is not set because nothing reads it yet.",
+  "verified": "cargo test -p forge_repo (344 passed, 1 ignored, 8 new); cargo test -p forge_main helios (1 new, passed); cargo clippy -p forge_repo -p forge_main --tests (no warnings); cargo fmt --check clean for changed files. oopa CLI not installed, entry written by hand.",
+  "ref": "#11"
+}

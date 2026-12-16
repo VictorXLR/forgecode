@@ -24,6 +24,7 @@ permissions:
   contents: write
 jobs:
   label-sync:
+    if: github.repository == 'tailcallhq/forgecode'
     name: label-sync
     runs-on: ubuntu-latest
     permissions:

@@ -1,0 +1,10 @@
+{
+  "id": "b1a07ab8ba1642bb967040f707fdfbf5",
+  "time": "2026-12-16T08:27:15Z",
+  "kind": "added",
+  "summary": "Opt-in smolvm microVM sandbox for the agent's shell commands: forge --vm or [sandbox] runtime = \"smolvm\"; project dir mounted at the same path, no network unless network or allow_hosts allow it, stops at startup when the host has no KVM or hypervisor",
+  "agent": "claude",
+  "details": "New [sandbox] config (runtime, image, shell, network, allow_hosts, cpus, memory_mib) and --vm flag, off by default. Only the shell tool goes through CommandInfra::execute_agent_command; housekeeping and ! commands stay on the host. Uses smolmachines 1.41.2 behind the default smolvm feature of forge_infra. No real VM was booted: the build machine has no KVM.",
+  "verified": "cargo test -p forge_config -p forge_infra -p forge_services -p forge_app -p forge_main -p forge_repo -p forge_api (all pass, 29 new tests); CI=true cargo test -p forge_config --test schema; cargo clippy --workspace --all-targets (clean); cargo check -p forge_infra --no-default-features; cargo fmt --all; manual: forge --vm -p hello on a host without /dev/kvm exits 1 with the KVM explanation",
+  "ref": "#10"
+}

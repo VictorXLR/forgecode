@@ -1,0 +1,10 @@
+{
+  "id": "2eb9c3a739934de5988789a6d0703970",
+  "time": "2026-12-16T08:19:09Z",
+  "kind": "fixed",
+  "summary": "Restricted mode now checks MCP tool calls and subagent delegation (task tool and agent tools) against permission policies, with new mcp: and agent: policy rules",
+  "agent": "claude",
+  "details": "MCP rules match the internal name mcp_{server}_tool_{tool}; Claude Code style names are converted first. Accept and Remember stores a rule for exactly the approved tool or agent. Shipped default policies gain allow-all mcp and agent rules, and restricted stays false, so new installs see no change. Existing restricted users whose permissions.yaml has no mcp or agent rule are now asked before those calls.",
+  "verified": "cargo test -p forge_domain -p forge_services -p forge_app (all pass, 19 new tests); cargo clippy -p forge_domain -p forge_services -p forge_app --tests; cargo check --workspace --tests not completed: forge_repo build needs protoc, not installed here",
+  "ref": "#8"
+}

@@ -1,0 +1,10 @@
+{
+  "id": "d65b6c73c29ecbb9c32c96f47f1f35f1",
+  "time": "2026-12-16T09:04:11Z",
+  "kind": "added",
+  "summary": "Add a harness search environment (benchmarks/rl) that runs forge on local tasks and searches for the best harness config; add tool_error_reflection, tool_retry_message and doom_loop_detection settings; fix the doom-loop reminder arriving one request late",
+  "agent": "claude",
+  "details": "Mock model by default, no network or keys; real providers need --yes-spend. New settings default to true so behaviour is unchanged. remote_services pinned offline unless --allow-external. Written by hand because the oopa CLI is not installed here.",
+  "verified": "cargo test -p forge_config -p forge_domain -p forge_app; cargo clippy -p forge_config -p forge_domain -p forge_app --all-targets; cargo check --workspace; node --test benchmarks/rl/test.ts (13 pass); 624-episode mock search with the debug binary",
+  "ref": "#12"
+}

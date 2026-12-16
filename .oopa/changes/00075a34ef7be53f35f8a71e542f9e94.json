@@ -1,0 +1,10 @@
+{
+  "id": "00075a34ef7be53f35f8a71e542f9e94",
+  "time": "2026-12-16T06:59:37Z",
+  "kind": "added",
+  "summary": "Add flagged-off :dynamic REPL option that opens a full-screen window to choose a new session's context (agent, compaction threshold) and sight (permissions, read/search/fetch limits)",
+  "agent": "claude",
+  "details": "New dynamic_runtime config flag, false by default; turn on with dynamic_runtime = true or FORGE_DYNAMIC_RUNTIME=true. Window uses ratatui on crossterm. Choices apply to the new session's ForgeConfig only and are not written to disk. zsh plugin not wired yet.",
+  "verified": "cargo test -p forge_config; cargo test -p forge_main (359 pass); cargo clippy -p forge_main -p forge_config --tests; cargo check --workspace --tests; pty run of debug binary",
+  "ref": "#5"
+}

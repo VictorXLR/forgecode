@@ -4,7 +4,7 @@
   "kind": "changed",
   "summary": "CI on forks runs only Build and Test, the zsh rprompt benchmark and lint; release drafting, release builds, label sync, bounty sync, the stale bot and the autofix.ci push now run only in tailcallhq/forgecode",
   "agent": "claude",
-  "details": "New forge_ci::conditions module (upstream_only, fork_only, upstream_and) applied in the workflow generators; YAML regenerated. On forks the lint job runs git diff --exit-code after fmt and clippy --fix instead of the autofix.ci step. Actions itself still has to be switched on in the fork's Actions tab.",
-  "verified": "cargo test -p forge_ci (7 pass, regenerates workflows); CI=true cargo test -p forge_ci (YAML matches generators); cargo clippy -p forge_ci --all-targets -- -D warnings; cargo fmt -p forge_ci",
+  "details": "New forge_ci::conditions module (upstream_only, fork_only, upstream_and) applied in the workflow generators; YAML regenerated. On forks the lint job runs git diff --exit-code after fmt and clippy --fix instead of the autofix.ci step. Actions itself still has to be switched on in the fork's Actions tab. Also clears lint errors already on main so the fork's lint check passes: cargo +nightly fmt, five unsafe string or slice indexes in the :cost code, two new_instead_of_clear errors; no behaviour change.",
+  "verified": "cargo test -p forge_ci (7 pass, regenerates workflows); CI=true cargo test -p forge_ci; cargo clippy -p forge_ci --all-targets -- -D warnings; full lint job sequence locally on nightly 2026-12-15 (fmt, clippy --fix --all-targets -D warnings, string-safety clippy, git diff --exit-code clean); cargo test -p forge_main -p forge_domain cost; GitHub ci workflow (Build and Test, zsh rprompt perf) passed on PR #6",
   "ref": "#6"
 }

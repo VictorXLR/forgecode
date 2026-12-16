@@ -155,6 +155,22 @@ pub trait CommandInfra: Send + Sync {
         env_vars: Option<Vec<String>>,
     ) -> anyhow::Result<CommandOutput>;
 
+    /// Executes a command the agent asked for through its shell tool.
+    ///
+    /// Same contract as [`CommandInfra::execute_command`], but honours the
+    /// `[sandbox]` configuration: when a sandbox runtime is enabled the
+    /// command runs inside it instead of on the host. Forge's own
+    /// housekeeping commands keep using `execute_command`. There is no
+    /// default implementation on purpose, so a wrapper cannot silently
+    /// bypass the sandbox by forgetting to forward this call.
+    async fn execute_agent_command(
+        &self,
+        command: String,
+        working_dir: PathBuf,
+        silent: bool,
+        env_vars: Option<Vec<String>>,
+    ) -> anyhow::Result<CommandOutput>;
+
     /// execute the shell command on present stdio.
     async fn execute_command_raw(
         &self,

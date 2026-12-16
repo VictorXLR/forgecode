@@ -51,6 +51,12 @@ google-cloud-auth.workspace = true
 open.workspace = true
 aws-config.workspace = true
 aws-credential-types.workspace = true
+smolmachines = { workspace = true, optional = true }
+
+[features]
+default = ["smolvm"]
+# Runs the agent's shell tool inside a smolvm microVM when `[sandbox]` asks for it.
+smolvm = ["dep:smolmachines"]
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "time", "test-util"] }

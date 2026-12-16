@@ -10,6 +10,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::console::StdConsoleWriter;
+use crate::sandbox::VmSandbox;
 
 /// Service for executing shell commands
 #[derive(Clone, Debug)]
@@ -19,11 +20,95 @@ pub struct ForgeCommandExecutorService {
 
     // Mutex to ensure that only one command is executed at a time
     ready: Arc<Mutex<()>>,
+
+    /// When set, agent commands run inside this microVM instead of on the
+    /// host.
+    sandbox: Option<Arc<VmSandbox>>,
+}
+
+/// Colour settings applied to every command so tools keep their colours
+/// when their output is piped back to Forge.
+const COLOR_ENV: &[(&str, &str)] = &[
+    ("CLICOLOR_FORCE", "1"),
+    ("FORCE_COLOR", "true"),
+    ("SBT_OPTS", "-Dsbt.color=always"),
+    ("JAVA_OPTS", "-Dsbt.color=always"),
+    ("GIT_CONFIG_PARAMETERS", "'color.ui=always'"),
+    ("GREP_OPTIONS", "--color=always"),
+];
+
+/// The variables the agent asked to forward, read from the host. Missing
+/// ones are skipped with a warning.
+fn requested_env(env_vars: Option<Vec<String>>) -> Vec<(String, String)> {
+    env_vars
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|name| match std::env::var(&name) {
+            Ok(value) => Some((name, value)),
+            Err(_) => {
+                tracing::warn!(env_var = %name, "Environment variable not found in system");
+                None
+            }
+        })
+        .collect()
 }
 
 impl ForgeCommandExecutorService {
     pub fn new(env: Environment, output_printer: Arc<StdConsoleWriter>) -> Self {
-        Self { env, output_printer, ready: Arc::new(Mutex::new(())) }
+        Self { env, output_printer, ready: Arc::new(Mutex::new(())), sandbox: None }
+    }
+
+    /// Runs agent commands inside `sandbox` from now on.
+    pub fn with_sandbox(mut self, sandbox: Arc<VmSandbox>) -> Self {
+        self.sandbox = Some(sandbox);
+        self
+    }
+
+    /// Runs an agent command inside the sandbox VM, streaming its output the
+    /// same way as a host command.
+    async fn execute_in_sandbox(
+        &self,
+        sandbox: &VmSandbox,
+        command: String,
+        working_dir: &Path,
+        silent: bool,
+        env_vars: Option<Vec<String>>,
+    ) -> anyhow::Result<CommandOutput> {
+        let ready = self.ready.lock().await;
+        let env = COLOR_ENV
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .chain(requested_env(env_vars))
+            .collect();
+
+        let (exit_code, stdout, stderr) = if silent {
+            sandbox
+                .run(&command, working_dir, env, io::sink(), io::sink())
+                .await?
+        } else {
+            let result = sandbox
+                .run(
+                    &command,
+                    working_dir,
+                    env,
+                    OutputPrinterWriter::stdout(self.output_printer.clone()),
+                    OutputPrinterWriter::stderr(self.output_printer.clone()),
+                )
+                .await?;
+            if result.1.last() != Some(&b'\n') && !result.1.is_empty() {
+                let _ = self.output_printer.write(b"\n");
+                let _ = self.output_printer.flush();
+            }
+            result
+        };
+        drop(ready);
+
+        Ok(CommandOutput {
+            stdout: stdout.to_str_lossy().into_owned(),
+            stderr: stderr.to_str_lossy().into_owned(),
+            exit_code,
+            command,
+        })
     }
 
     fn prepare_command(
@@ -37,22 +122,11 @@ impl ForgeCommandExecutorService {
         let shell = self.env.shell.as_str();
         let mut command = Command::new(shell);
 
-        // Core color settings for general commands
-        command
-            .env("CLICOLOR_FORCE", "1")
-            .env("FORCE_COLOR", "true")
-            .env_remove("NO_COLOR");
-
-        // Language/program specific color settings
-        command
-            .env("SBT_OPTS", "-Dsbt.color=always")
-            .env("JAVA_OPTS", "-Dsbt.color=always");
-
-        // enabled Git colors
-        command.env("GIT_CONFIG_PARAMETERS", "'color.ui=always'");
-
-        // Other common tools
-        command.env("GREP_OPTIONS", "--color=always"); // GNU grep
+        // Keep tool colours when output is piped back to Forge.
+        for (key, value) in COLOR_ENV {
+            command.env(key, value);
+        }
+        command.env_remove("NO_COLOR");
 
         let parameter = if is_windows { "/C" } else { "-c" };
         command.arg(parameter);
@@ -76,15 +150,9 @@ impl ForgeCommandExecutorService {
             .stderr(std::process::Stdio::piped());
 
         // Set requested environment variables
-        if let Some(env_vars) = env_vars {
-            for env_var in env_vars {
-                if let Ok(value) = std::env::var(&env_var) {
-                    command.env(&env_var, value);
-                    tracing::debug!(env_var = %env_var, "Set environment variable from system");
-                } else {
-                    tracing::warn!(env_var = %env_var, "Environment variable not found in system");
-                }
-            }
+        for (key, value) in requested_env(env_vars) {
+            tracing::debug!(env_var = %key, "Set environment variable from system");
+            command.env(key, value);
         }
 
         command
@@ -223,7 +291,7 @@ async fn stream<A: AsyncReadExt + Unpin, W: Write>(
 /// Writes `buf` as valid UTF-8 (invalid bytes → `U+FFFD`) and returns any
 /// incomplete trailing codepoint bytes for the caller to carry into the next
 /// chunk.
-fn write_lossy_utf8<W: Write>(writer: &mut W, buf: &[u8]) -> io::Result<Vec<u8>> {
+pub(crate) fn write_lossy_utf8<W: Write>(writer: &mut W, buf: &[u8]) -> io::Result<Vec<u8>> {
     let mut chunks = ByteSlice::utf8_chunks(buf).peekable();
 
     while let Some(chunk) = chunks.next() {
@@ -252,6 +320,25 @@ impl CommandInfra for ForgeCommandExecutorService {
     ) -> anyhow::Result<CommandOutput> {
         self.execute_command_internal(command, &working_dir, silent, env_vars)
             .await
+    }
+
+    async fn execute_agent_command(
+        &self,
+        command: String,
+        working_dir: PathBuf,
+        silent: bool,
+        env_vars: Option<Vec<String>>,
+    ) -> anyhow::Result<CommandOutput> {
+        match &self.sandbox {
+            Some(sandbox) => {
+                self.execute_in_sandbox(sandbox, command, &working_dir, silent, env_vars)
+                    .await
+            }
+            None => {
+                self.execute_command_internal(command, &working_dir, silent, env_vars)
+                    .await
+            }
+        }
     }
 
     async fn execute_command_raw(
@@ -464,6 +551,115 @@ mod tests {
         assert_eq!(actual.stdout.trim(), expected.stdout.trim());
         assert_eq!(actual.stderr, expected.stderr);
         assert_eq!(actual.success(), expected.success());
+    }
+
+    mod agent_commands {
+        use std::sync::atomic::Ordering;
+
+        use pretty_assertions::assert_eq;
+
+        use super::*;
+        use crate::sandbox::VmEvent;
+        use crate::sandbox::tests::{FakeBackend, smolvm_config};
+
+        fn sandboxed(backend: Arc<FakeBackend>) -> ForgeCommandExecutorService {
+            let root = std::env::current_dir().unwrap();
+            let sandbox = VmSandbox::new(backend, &smolvm_config(), root);
+            ForgeCommandExecutorService::new(test_env(), test_printer())
+                .with_sandbox(Arc::new(sandbox))
+        }
+
+        #[tokio::test]
+        async fn test_agent_command_without_sandbox_runs_on_host() {
+            let fixture = ForgeCommandExecutorService::new(test_env(), test_printer());
+
+            let actual = fixture
+                .execute_agent_command("echo on-host".to_string(), PathBuf::from("."), true, None)
+                .await
+                .unwrap();
+
+            assert!(actual.success());
+            assert_eq!(actual.stdout.trim(), "on-host");
+        }
+
+        #[tokio::test]
+        async fn test_agent_command_with_sandbox_runs_in_vm() {
+            unsafe { std::env::set_var("FORGE_SANDBOX_TEST_VAR", "forwarded") };
+            let backend = Arc::new(FakeBackend {
+                events: vec![VmEvent::Stdout(b"in-vm\n".to_vec()), VmEvent::Exit(0)],
+                ..Default::default()
+            });
+            let fixture = sandboxed(backend.clone());
+
+            let actual = fixture
+                .execute_agent_command(
+                    "uname -a".to_string(),
+                    std::env::current_dir().unwrap(),
+                    true,
+                    Some(vec!["FORGE_SANDBOX_TEST_VAR".to_string()]),
+                )
+                .await
+                .unwrap();
+            unsafe { std::env::remove_var("FORGE_SANDBOX_TEST_VAR") };
+
+            let expected = (
+                "in-vm\n".to_string(),
+                "".to_string(),
+                Some(0),
+                "uname -a".to_string(),
+            );
+            assert_eq!(
+                (actual.stdout, actual.stderr, actual.exit_code, actual.command),
+                expected
+            );
+
+            let spawned = backend.spawned.lock().unwrap().clone();
+            assert_eq!(spawned.len(), 1);
+            assert_eq!(
+                spawned[0].argv,
+                vec!["/bin/sh".to_string(), "-c".to_string(), "uname -a".to_string()]
+            );
+            assert!(
+                spawned[0]
+                    .env
+                    .contains(&("FORGE_SANDBOX_TEST_VAR".to_string(), "forwarded".to_string()))
+            );
+            assert!(spawned[0].env.contains(&("CLICOLOR_FORCE".to_string(), "1".to_string())));
+        }
+
+        #[tokio::test]
+        async fn test_housekeeping_commands_stay_on_host() {
+            let backend = Arc::new(FakeBackend::default());
+            let fixture = sandboxed(backend.clone());
+
+            let actual = fixture
+                .execute_command("echo housekeeping".to_string(), PathBuf::from("."), true, None)
+                .await
+                .unwrap();
+
+            assert_eq!(actual.stdout.trim(), "housekeeping");
+            assert_eq!(backend.boots.load(Ordering::SeqCst), 0);
+        }
+
+        #[tokio::test]
+        async fn test_sandbox_host_problem_fails_closed() {
+            let backend = Arc::new(FakeBackend {
+                host_error: Some("no KVM".to_string()),
+                ..Default::default()
+            });
+            let fixture = sandboxed(backend);
+
+            let actual = fixture
+                .execute_agent_command(
+                    "echo should-not-run".to_string(),
+                    std::env::current_dir().unwrap(),
+                    true,
+                    None,
+                )
+                .await;
+
+            assert!(actual.is_err());
+        }
     }
 
     mod write_lossy_utf8 {

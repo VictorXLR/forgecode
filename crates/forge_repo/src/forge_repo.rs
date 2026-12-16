@@ -487,6 +487,18 @@ where
             .await
     }
 
+    async fn execute_agent_command(
+        &self,
+        command: String,
+        working_dir: PathBuf,
+        silent: bool,
+        env_vars: Option<Vec<String>>,
+    ) -> anyhow::Result<CommandOutput> {
+        self.infra
+            .execute_agent_command(command, working_dir, silent, env_vars)
+            .await
+    }
+
     async fn execute_command_raw(
         &self,
         command: &str,

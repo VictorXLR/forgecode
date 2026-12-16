@@ -283,6 +283,17 @@
         }
       ]
     },
+    "sandbox": {
+      "description": "Runs the agent's shell commands inside an isolated microVM. Off when\nabsent; see [`SandboxConfig`].",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SandboxConfig"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "sem_search_top_k": {
       "description": "Number of top results retained after re-ranking in semantic search.",
       "type": "integer",
@@ -1136,6 +1147,73 @@
         "max_attempts",
         "status_codes",
         "suppress_errors"
+      ]
+    },
+    "SandboxConfig": {
+      "description": "Isolation for the commands the agent runs with its shell tool.\n\nOff unless `runtime` is set (or `forge --vm` is passed). Forge's own\nhousekeeping commands, such as listing git files, and commands you type\nyourself with `!` keep running on the host.",
+      "type": "object",
+      "properties": {
+        "allow_hosts": {
+          "description": "When non-empty, the microVM may reach only these hosts (a bare name\nalso allows its subdomains). Implies `network = true`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "cpus": {
+          "description": "Virtual CPUs for the microVM; the engine default (4) when unset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "maximum": 255,
+          "minimum": 0
+        },
+        "image": {
+          "description": "OCI image the microVM boots, e.g. `alpine:latest` or\n`rust:1-slim-bookworm`. Pick one with the tools your project needs.",
+          "type": "string",
+          "default": "alpine:latest"
+        },
+        "memory_mib": {
+          "description": "Memory for the microVM in MiB; the engine default when unset.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "network": {
+          "description": "Allow outbound network access from the microVM. Off by default.",
+          "type": "boolean",
+          "default": false
+        },
+        "runtime": {
+          "description": "Runtime that executes the agent's shell commands.",
+          "$ref": "#/$defs/SandboxRuntime",
+          "default": "none"
+        },
+        "shell": {
+          "description": "Shell inside the image used to run each command as `<shell> -c <cmd>`.",
+          "type": "string",
+          "default": "/bin/sh"
+        }
+      }
+    },
+    "SandboxRuntime": {
+      "description": "Where the agent's shell commands run.",
+      "oneOf": [
+        {
+          "description": "Commands run directly on the host, as before. The default.",
+          "type": "string",
+          "const": "none"
+        },
+        {
+          "description": "Commands run inside a smolvm microVM: a separate kernel, the working\ndirectory mounted in, and no network unless allowed below. Needs KVM on\nLinux, Hypervisor.framework on macOS, or the Windows Hypervisor\nPlatform.",
+          "type": "string",
+          "const": "smolvm"
+        }
       ]
     },
     "ServiceTier": {

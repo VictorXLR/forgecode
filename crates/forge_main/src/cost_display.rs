@@ -257,12 +257,12 @@ pub fn build_cost_picker_data(
         .uppercase_headers()
         .to_string();
     let lines: Vec<&str> = porcelain.lines().collect();
-    if lines.is_empty() {
+    let Some(header) = lines.first() else {
         return (Vec::new(), BTreeMap::new());
-    }
+    };
 
     let mut rows = Vec::with_capacity(lines.len());
-    rows.push(SelectRow::header(lines[0].to_string()));
+    rows.push(SelectRow::header(header.to_string()));
 
     let mut previews = BTreeMap::new();
     for (index, line) in lines.iter().skip(1).enumerate() {
@@ -325,7 +325,11 @@ pub fn format_cost_preview(
         format!(
             "{} {}, {} {}",
             format_count(f.sessions as u64),
-            if f.sessions == 1 { "session" } else { "sessions" },
+            if f.sessions == 1 {
+                "session"
+            } else {
+                "sessions"
+            },
             format_count(f.turns as u64),
             if f.turns == 1 { "turn" } else { "turns" }
         )
@@ -336,7 +340,9 @@ pub fn format_cost_preview(
     out.push_str(&format!(
         "{} {}  {}  {} {} {}\n",
         "Month Pace:".dimmed(),
-        format!("{}/day", format_usd(proj.daily_pace)).white().bold(),
+        format!("{}/day", format_usd(proj.daily_pace))
+            .white()
+            .bold(),
         "·".dimmed(),
         format!("Projected {}:", proj.month_label).dimmed(),
         format!("~{}", format_usd(proj.projected_month_total))
@@ -442,26 +448,43 @@ fn render_header_box(
     let kpi_line = format!(
         "{} {}  {}  {} {}  {}  {} {}  {}  {} {}  {}  {} {}",
         "24h".dimmed(),
-        format_usd_colored(find_cost(CostPeriod::Last24Hours), report.focused_period == CostPeriod::Last24Hours),
+        format_usd_colored(
+            find_cost(CostPeriod::Last24Hours),
+            report.focused_period == CostPeriod::Last24Hours
+        ),
         "│".dimmed(),
         "7d".dimmed(),
-        format_usd_colored(find_cost(CostPeriod::Last7Days), report.focused_period == CostPeriod::Last7Days),
+        format_usd_colored(
+            find_cost(CostPeriod::Last7Days),
+            report.focused_period == CostPeriod::Last7Days
+        ),
         "│".dimmed(),
         "30d".dimmed(),
-        format_usd_colored(find_cost(CostPeriod::Last30Days), report.focused_period == CostPeriod::Last30Days),
+        format_usd_colored(
+            find_cost(CostPeriod::Last30Days),
+            report.focused_period == CostPeriod::Last30Days
+        ),
         "│".dimmed(),
         "90d".dimmed(),
-        format_usd_colored(find_cost(CostPeriod::Last90Days), report.focused_period == CostPeriod::Last90Days),
+        format_usd_colored(
+            find_cost(CostPeriod::Last90Days),
+            report.focused_period == CostPeriod::Last90Days
+        ),
         "│".dimmed(),
         report.projection.month_label.as_str().dimmed(),
-        format_usd_colored(find_cost(CostPeriod::CurrentMonth), report.focused_period == CostPeriod::CurrentMonth),
+        format_usd_colored(
+            find_cost(CostPeriod::CurrentMonth),
+            report.focused_period == CostPeriod::CurrentMonth
+        ),
     );
 
     let proj = &report.projection;
     let projection_line = format!(
         "{} {}  {}  {} {} {}",
         "Month Pace:".dimmed(),
-        format!("{}/day", format_usd(proj.daily_pace)).white().bold(),
+        format!("{}/day", format_usd(proj.daily_pace))
+            .white()
+            .bold(),
         "·".dimmed(),
         format!("Projected {}:", proj.month_label).dimmed(),
         format!("~{}", format_usd(proj.projected_month_total))
@@ -508,7 +531,10 @@ fn render_box(lines: &[String]) -> String {
     let inner_width = content_width + 2;
 
     let mut out = String::new();
-    out.push_str(&format!("{}\n", format!("┌{}┐", "─".repeat(inner_width)).dimmed()));
+    out.push_str(&format!(
+        "{}\n",
+        format!("┌{}┐", "─".repeat(inner_width)).dimmed()
+    ));
     for line in lines {
         let visible = console::measure_text_width(line);
         let pad = content_width.saturating_sub(visible);
@@ -520,7 +546,10 @@ fn render_box(lines: &[String]) -> String {
             "│".dimmed()
         ));
     }
-    out.push_str(&format!("{}\n", format!("└{}┘", "─".repeat(inner_width)).dimmed()));
+    out.push_str(&format!(
+        "{}\n",
+        format!("└{}┘", "─".repeat(inner_width)).dimmed()
+    ));
     out
 }
 
@@ -555,7 +584,14 @@ fn render_windows_table(report: &CostReport) -> String {
 
     let header = format!(
         "  {:<22} {:>10} {:>9} {:>11} {:>17} {:>8}  {:>8} {:>7}",
-        "Window", "Est. Spend", "Trend", "Daily Avg", "Tokens (In/Out)", "Cached", "Sessions", "Turns"
+        "Window",
+        "Est. Spend",
+        "Trend",
+        "Daily Avg",
+        "Tokens (In/Out)",
+        "Cached",
+        "Sessions",
+        "Turns"
     );
     out.push_str(&format!("{}\n", header.dimmed()));
     out.push_str(&format!("  {}\n", "─".repeat(99).dimmed()));
@@ -662,7 +698,9 @@ fn render_daily_activity(report: &CostReport) -> String {
             "  {}  {} {}",
             "·".dimmed(),
             "Peak:".dimmed(),
-            format!("{} ({})", p.label, format_usd(p.cost)).yellow().bold(),
+            format!("{} ({})", p.label, format_usd(p.cost))
+                .yellow()
+                .bold(),
         ));
     }
     out.push('\n');
@@ -670,11 +708,8 @@ fn render_daily_activity(report: &CostReport) -> String {
     // Horizontal bar breakdown for up to 7 most recent days that had activity
     // (or the last 7 days if all are active).
     let active_points: Vec<&DailySpendPoint> = series.iter().filter(|d| d.turns > 0).collect();
-    let display_points: Vec<&DailySpendPoint> = if active_points.len() <= 7 {
-        active_points
-    } else {
-        active_points[active_points.len() - 7..].to_vec()
-    };
+    let skip = active_points.len().saturating_sub(7);
+    let display_points: Vec<&DailySpendPoint> = active_points.into_iter().skip(skip).collect();
 
     if !display_points.is_empty() {
         let max_cost = display_points
@@ -699,7 +734,11 @@ fn render_daily_activity(report: &CostReport) -> String {
                 format!(
                     "({} {}, {} {})",
                     point.sessions,
-                    if point.sessions == 1 { "session" } else { "sessions" },
+                    if point.sessions == 1 {
+                        "session"
+                    } else {
+                        "sessions"
+                    },
                     point.turns,
                     if point.turns == 1 { "turn" } else { "turns" }
                 )
@@ -727,13 +766,11 @@ fn render_model_breakdown(report: &CostReport) -> String {
     out.push_str(&format!("  {}\n", "─".repeat(98).dimmed()));
 
     const MAX_MODELS: usize = 8;
-    let visible = &report.by_model[..report.by_model.len().min(MAX_MODELS)];
-    for row in visible {
+    for row in report.by_model.iter().take(MAX_MODELS) {
         out.push_str(&format_model_row(row));
     }
 
-    if report.by_model.len() > MAX_MODELS {
-        let rest = &report.by_model[MAX_MODELS..];
+    if let Some(rest) = report.by_model.get(MAX_MODELS..).filter(|r| !r.is_empty()) {
         let other_label = if rest.len() == 1 {
             "Other (1 model)".to_string()
         } else {
@@ -859,7 +896,11 @@ fn render_efficiency_summary(report: &CostReport) -> String {
         "rate-estimated".dimmed(),
     ));
     if f.unpriced_turns > 0 {
-        let noun = if f.unpriced_turns == 1 { "turn" } else { "turns" };
+        let noun = if f.unpriced_turns == 1 {
+            "turn"
+        } else {
+            "turns"
+        };
         out.push_str(&format!(
             "  {}  {}",
             "·".dimmed(),
@@ -942,7 +983,8 @@ fn render_sparkline(series: &[DailySpendPoint], max_width: usize) -> String {
         return String::new();
     }
 
-    // Downsample evenly if series exceeds max_width (e.g. 90 days -> 45 buckets)
+    // Downsample evenly if series exceeds max_width (e.g. 90 days -> 45
+    // buckets)
     let values: Vec<f64> = if series.len() <= max_width {
         series.iter().map(|d| d.cost).collect()
     } else {
@@ -965,7 +1007,7 @@ fn render_sparkline(series: &[DailySpendPoint], max_width: usize) -> String {
                 '·'
             } else {
                 let idx = ((v / max_val) * ((BLOCKS.len() - 1) as f64)).round() as usize;
-                BLOCKS[idx.min(BLOCKS.len() - 1)]
+                BLOCKS.get(idx).or(BLOCKS.last()).copied().unwrap_or('·')
             }
         })
         .collect()
@@ -1214,7 +1256,9 @@ mod tests {
 
     #[test]
     fn test_active_session_snapshot_from_conversation() {
-        use forge_api::{Context, ContextMessage, Conversation, ModelId, Role, TextMessage, TokenCount};
+        use forge_api::{
+            Context, ContextMessage, Conversation, ModelId, Role, TextMessage, TokenCount,
+        };
 
         let usage = Usage {
             prompt_tokens: TokenCount::Actual(100_000),
@@ -1224,11 +1268,10 @@ mod tests {
             cost: Some(0.35),
         };
         let msg = ContextMessage::Text(
-            TextMessage::new(Role::Assistant, "done").model(ModelId::new("anthropic/claude-sonnet-4")),
+            TextMessage::new(Role::Assistant, "done")
+                .model(ModelId::new("anthropic/claude-sonnet-4")),
         );
-        let context = Context::default().add_entry(
-            forge_api::MessageEntry::from(msg).usage(usage),
-        );
+        let context = Context::default().add_entry(forge_api::MessageEntry::from(msg).usage(usage));
         let conv = Conversation::generate().context(context);
 
         let actual = ActiveSessionSnapshot::from_conversation(&conv)
@@ -1301,6 +1344,9 @@ mod tests {
 
         assert!(rendered.contains("LAST 24 HOURS"));
         assert!(rendered.contains("Current Workspace"));
-        assert!(rendered.contains("No recorded LLM usage in Last 24 Hours in the current workspace yet."));
+        assert!(
+            rendered
+                .contains("No recorded LLM usage in Last 24 Hours in the current workspace yet.")
+        );
     }
 }

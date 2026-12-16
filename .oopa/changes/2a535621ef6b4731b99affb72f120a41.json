@@ -1,0 +1,10 @@
+{
+  "id": "2a535621ef6b4731b99affb72f120a41",
+  "time": "2026-12-16T08:13:33Z",
+  "kind": "changed",
+  "summary": "CI on forks runs only Build and Test, the zsh rprompt benchmark and lint; release drafting, release builds, label sync, bounty sync, the stale bot and the autofix.ci push now run only in tailcallhq/forgecode",
+  "agent": "claude",
+  "details": "New forge_ci::conditions module (upstream_only, fork_only, upstream_and) applied in the workflow generators; YAML regenerated. On forks the lint job runs git diff --exit-code after fmt and clippy --fix instead of the autofix.ci step. Actions itself still has to be switched on in the fork's Actions tab.",
+  "verified": "cargo test -p forge_ci (7 pass, regenerates workflows); CI=true cargo test -p forge_ci (YAML matches generators); cargo clippy -p forge_ci --all-targets -- -D warnings; cargo fmt -p forge_ci",
+  "ref": "#6"
+}

@@ -715,3 +715,35 @@ async fn test_complete_when_empty_todos() {
         "Should have TaskComplete when no todos exist"
     );
 }
+
+#[tokio::test]
+async fn test_doom_loop_reminder_is_sent_with_the_request_that_follows_the_loop() {
+    let tool_call = ToolCallFull::new("fs_read")
+        .arguments(ToolCallArguments::from(json!({"path": "loop.txt"})));
+    let tool_result = ToolResult::new("fs_read").output(Ok(ToolOutput::text("Same content")));
+
+    let mut ctx = TestContext::default()
+        .mock_tool_call_responses(vec![
+            (tool_call.clone(), tool_result.clone()),
+            (tool_call.clone(), tool_result.clone()),
+            (tool_call.clone(), tool_result.clone()),
+        ])
+        .mock_assistant_responses(vec![
+            ChatCompletionMessage::assistant("Call 1").add_tool_call(tool_call.clone()),
+            ChatCompletionMessage::assistant("Call 2").add_tool_call(tool_call.clone()),
+            ChatCompletionMessage::assistant("Call 3").add_tool_call(tool_call.clone()),
+            ChatCompletionMessage::assistant("Done").finish_reason(FinishReason::Stop),
+        ]);
+
+    ctx.run("Test doom loop").await.unwrap();
+
+    // The request after the third identical call must end with the reminder.
+    let fourth_request = ctx.output.request_contexts.get(3).unwrap();
+    let last = fourth_request.messages.last().unwrap();
+    let actual = last.has_role(Role::User)
+        && last
+            .content()
+            .is_some_and(|content| content.contains("repetitive loop"));
+    let expected = true;
+    assert_eq!(actual, expected);
+}

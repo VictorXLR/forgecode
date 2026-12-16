@@ -285,6 +285,12 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
                 .handle(&request_event, &mut self.conversation)
                 .await?;
 
+            // Request hooks (e.g. the doom-loop reminder) may add messages;
+            // send them with this request rather than the next one.
+            if let Some(updated_context) = &self.conversation.context {
+                context = updated_context.clone();
+            }
+
             let message = crate::retry::retry_with_config(
                 &self.config.clone().retry.unwrap_or_default(),
                 || {
@@ -352,7 +358,7 @@ impl<S: AgentService + EnvironmentInfra<Config = forge_config::ForgeConfig>> Orc
             self.error_tracker.adjust_record(&tool_call_records);
             let allowed_max_attempts = self.error_tracker.limit();
             for (_, result) in tool_call_records.iter_mut() {
-                if result.is_error() {
+                if result.is_error() && self.config.tool_retry_message {
                     let attempts_left = self.error_tracker.remaining_attempts(&result.name);
                     // Add attempt information to the error message so the agent
                     // can reflect on it.

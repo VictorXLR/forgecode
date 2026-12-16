@@ -159,9 +159,17 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ForgeAp
             tracing_handler.clone().and(title_handler.clone())
         };
 
+        // Build the on_request hook, conditionally adding DoomLoopDetector
+        // based on config
+        let on_request_hook = if forge_config.doom_loop_detection {
+            tracing_handler.clone().and(DoomLoopDetector::default())
+        } else {
+            tracing_handler.clone().and(NoOpHandler)
+        };
+
         let hook = Hook::default()
             .on_start(tracing_handler.clone().and(title_handler))
-            .on_request(tracing_handler.clone().and(DoomLoopDetector::default()))
+            .on_request(on_request_hook)
             .on_response(
                 tracing_handler
                     .clone()

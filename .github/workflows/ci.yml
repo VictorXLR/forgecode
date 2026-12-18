@@ -75,7 +75,7 @@ jobs:
   draft_release:
     needs:
     - build
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.repository == 'tailcallhq/forgecode' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     name: Draft Release
     runs-on: ubuntu-latest
     permissions:
@@ -113,7 +113,7 @@ jobs:
   build_release:
     needs:
     - draft_release
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.repository == 'tailcallhq/forgecode' && github.event_name == 'push' && github.ref == 'refs/heads/main'
     name: build-release
     runs-on: ${{ matrix.os }}
     permissions:

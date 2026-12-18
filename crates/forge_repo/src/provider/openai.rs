@@ -12,14 +12,13 @@ use forge_app::dto::openai::{
 use forge_app::{EnvironmentInfra, HttpInfra};
 use forge_domain::{ChatRepository, Provider};
 use forge_infra::sanitize_headers;
-use reqwest::header::AUTHORIZATION;
 use tokio_stream::StreamExt;
 use tracing::{debug, info};
 use url::Url;
 
 use crate::provider::event::into_chat_completion_message;
 use crate::provider::retry::into_retry;
-use crate::provider::utils::{create_headers, format_http_context, join_url};
+use crate::provider::utils::{create_headers, format_http_context, join_url, openai_auth_headers};
 
 /// Enhances error messages with provider-specific helpful information
 fn enhance_error(error: anyhow::Error, provider_id: &ProviderId) -> anyhow::Error {
@@ -70,54 +69,7 @@ impl<H: HttpInfra> OpenAIProvider<H> {
     // - `HTTP-Referer`: Identifies your app on openrouter.ai
     // - `X-Title`: Sets/modifies your app's title
     fn get_headers(&self) -> Vec<(String, String)> {
-        let mut headers = Vec::new();
-        if let Some(api_key) =
-            self.provider
-                .credential
-                .as_ref()
-                .and_then(|c| match &c.auth_details {
-                    forge_domain::AuthDetails::ApiKey(key) => Some(key.as_str()),
-                    forge_domain::AuthDetails::OAuthWithApiKey { api_key, .. } => {
-                        Some(api_key.as_str())
-                    }
-                    forge_domain::AuthDetails::OAuth { tokens, .. } => {
-                        Some(tokens.access_token.as_str())
-                    }
-                    forge_domain::AuthDetails::GoogleAdc(token) => Some(token.as_str()),
-                    forge_domain::AuthDetails::AwsProfile(_) => None,
-                })
-        {
-            headers.push((AUTHORIZATION.to_string(), format!("Bearer {api_key}")));
-        }
-        self.provider
-            .auth_methods
-            .iter()
-            .for_each(|method| match method {
-                forge_domain::AuthMethod::ApiKey => {}
-                forge_domain::AuthMethod::OAuthDevice(oauth_config) => {
-                    if let Some(custom_headers) = &oauth_config.custom_headers {
-                        custom_headers.iter().for_each(|(k, v)| {
-                            headers.push((k.clone(), v.clone()));
-                        });
-                    }
-                }
-                forge_domain::AuthMethod::OAuthCode(oauth_config) => {
-                    if let Some(custom_headers) = &oauth_config.custom_headers {
-                        custom_headers.iter().for_each(|(k, v)| {
-                            headers.push((k.clone(), v.clone()));
-                        });
-                    }
-                }
-                forge_domain::AuthMethod::CodexDevice(oauth_config) => {
-                    if let Some(custom_headers) = &oauth_config.custom_headers {
-                        custom_headers.iter().for_each(|(k, v)| {
-                            headers.push((k.clone(), v.clone()));
-                        });
-                    }
-                }
-                forge_domain::AuthMethod::GoogleAdc => {}
-                forge_domain::AuthMethod::AwsProfile => {}
-            });
+        let mut headers = openai_auth_headers(&self.provider);
         // Append provider-level custom headers (from provider.json config)
         if let Some(custom_headers) = &self.provider.custom_headers {
             for (k, v) in custom_headers {

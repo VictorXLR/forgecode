@@ -1,6 +1,7 @@
 use gh_workflow::generate::Generate;
 use gh_workflow::*;
 
+use crate::conditions::upstream_only;
 use crate::jobs::draft_release_update_job;
 
 /// Generate release drafter workflow
@@ -27,7 +28,10 @@ pub fn generate_release_drafter_workflow() {
                 .contents(Level::Write)
                 .pull_requests(Level::Write),
         )
-        .add_job("update_release_draft", draft_release_update_job());
+        .add_job(
+            "update_release_draft",
+            draft_release_update_job().cond(upstream_only()),
+        );
 
     Generate::new(release_drafter)
         .name("release-drafter.yml")

@@ -1,6 +1,7 @@
 use gh_workflow::generate::Generate;
 use gh_workflow::*;
 
+use crate::conditions::is_upstream;
 use crate::jobs::{self, ReleaseBuilderJob};
 use crate::steps::setup_protoc;
 
@@ -60,6 +61,7 @@ pub fn generate_ci_workflow() {
             .add_needs("draft_release")
             .cond(Expression::new(
                 [
+                    is_upstream().as_str(),
                     "github.event_name == 'push'",
                     "github.ref == 'refs/heads/main'",
                 ]

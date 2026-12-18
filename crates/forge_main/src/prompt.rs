@@ -205,11 +205,7 @@ impl ForgePrompt {
 
         if let Some(ref tier) = self.service_tier {
             let tier_label = service_tier_label(tier, term_width());
-            let color = if active {
-                Color::Cyan
-            } else {
-                Color::DarkGray
-            };
+            let color = if active { Color::Cyan } else { Color::DarkGray };
             write!(result, " {}", Style::new().fg(color).paint(&tier_label)).unwrap();
         }
 
@@ -249,8 +245,9 @@ fn effort_label(effort: &Effort, width: usize) -> String {
     }
 }
 
-/// Formats a [`ServiceTier`] as its uppercase label, collapsing to the first three
-/// characters on narrow terminals (< [`WIDE_TERMINAL_THRESHOLD`] columns).
+/// Formats a [`ServiceTier`] as its uppercase label, collapsing to the first
+/// three characters on narrow terminals (< [`WIDE_TERMINAL_THRESHOLD`]
+/// columns).
 fn service_tier_label(tier: &ServiceTier, width: usize) -> String {
     let full = tier.to_string().to_uppercase();
     if width >= WIDE_TERMINAL_THRESHOLD {

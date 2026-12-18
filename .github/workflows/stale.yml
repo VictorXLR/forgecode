@@ -29,6 +29,7 @@ permissions:
   pull-requests: write
 jobs:
   stale:
+    if: github.repository == 'tailcallhq/forgecode'
     name: Stale Issues
     runs-on: ubuntu-latest
     steps:

@@ -40,6 +40,9 @@ pub struct Runner {
     // Mock shell command outputs
     test_shell_outputs: Mutex<VecDeque<ShellOutput>>,
 
+    // Contexts sent to the model, one per request
+    request_contexts: Mutex<Vec<forge_domain::Context>>,
+
     attachments: Vec<Attachment>,
     config: forge_config::ForgeConfig,
     env: Environment,
@@ -66,6 +69,7 @@ impl Runner {
             test_tool_calls: Mutex::new(VecDeque::from(setup.mock_tool_call_responses.clone())),
             test_completions: Mutex::new(VecDeque::from(setup.mock_assistant_responses.clone())),
             test_shell_outputs: Mutex::new(VecDeque::from(setup.mock_shell_outputs.clone())),
+            request_contexts: Mutex::new(Vec::new()),
         }
     }
 
@@ -152,6 +156,10 @@ impl Runner {
             .output
             .conversation_history
             .extend(runner.get_history().await);
+        setup
+            .output
+            .request_contexts
+            .extend(runner.request_contexts.lock().await.clone());
 
         result
     }
@@ -165,6 +173,7 @@ impl AgentService for Runner {
         context: forge_domain::Context,
         _provider_id: Option<ProviderId>,
     ) -> forge_domain::ResultStream<ChatCompletionMessage, anyhow::Error> {
+        self.request_contexts.lock().await.push(context.clone());
         let mut responses = self.test_completions.lock().await;
 
         if let Some(message) = responses.pop_front() {

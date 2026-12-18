@@ -19,15 +19,21 @@ This is by far the most important factor in tool performance. Your descriptions 
 
 The more context you can give Claude about your tools, the better it will be at deciding when and how to use them. Aim for 3-4 sentences per tool description, or more if the tool is complex.
 
-> **IMPORTANT**: Tool descriptions must never exceed 1024 characters. This is enforced by tests to ensure compatibility with LLM API constraints.
+Forge keeps each tool's description in its own Markdown file under `crates/forge_domain/src/tools/descriptions/`. The file is a Handlebars template, so it can refer to other tools by name (for example `{{tool_names.read}}`) instead of hard-coding them. No test limits the length of a description; keep it as short as the tool allows.
 
 ### 3. Prioritize Descriptions Over Examples
 
 While you can include examples of how to use a tool in its description or in the accompanying prompt, this is less important than having a clear and comprehensive explanation of the tool's purpose and parameters. Only add examples after you've fully fleshed out the description.
 
-### 4. Register All Tools in the Registry
+### 4. Add the Tool to the Catalog
 
-Every tool must be registered in the `crates/forge_services/src/tools/registry.rs` file to be available for use. The `ToolRegistry::tools()` method returns all available tools configured with the given infrastructure.
+A built-in tool is wired up in three places:
+
+1. **Input type and description:** add an input struct in `crates/forge_domain/src/tools/catalog.rs` that derives `ToolDescription` and points `#[tool_description_file = "crates/forge_domain/src/tools/descriptions/<tool>.md"]` at its description file.
+2. **Catalog entry:** add a variant for it to the `ToolCatalog` enum in the same file. `ToolCatalog::iter()` is how the tool's definition reaches the model.
+3. **Execution:** handle the new variant in `crates/forge_app/src/tool_executor.rs`.
+
+`crates/forge_app/src/tool_registry.rs` then lists it with the other system tools, and an agent can use it once its `tools:` list (in its agent definition, such as `crates/forge_repo/src/agents/forge.md`) names it.
 
 ## Example Comparison
 
@@ -86,8 +92,8 @@ The poor description is too brief and leaves Claude with many open questions abo
 3. **Explain tool selection criteria** - Help Claude understand when to pick this tool over others
 4. **Describe error handling** - Note how the tool behaves with invalid inputs
 5. **Include domain-specific details** - Add contextual information related to the tool's domain
-6. **Keep descriptions under 1024 characters** - Ensure compatibility with LLM API constraints
-7. **Register your tool in the registry** - Add your tool to the registry.rs file for availability
+6. **Keep descriptions short** - Say everything the model needs and nothing more
+7. **Add your tool to the catalog** - Add it to `ToolCatalog` and handle it in `tool_executor.rs` so it is available
 
 Thorough yet concise tool descriptions lead to more accurate tool selection, fewer clarification questions, and better overall performance when using Claude with tools.
 

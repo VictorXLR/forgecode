@@ -1,0 +1,452 @@
+[
+  {
+    "id": "read_version",
+    "source_eval": "read_over_cat",
+    "prompt": "Read the Cargo.toml file and tell me the project version.",
+    "files": {
+      "Cargo.toml": "[package]\nname = \"widget\"\nversion = \"0.3.1\"\nedition = \"2024\"\n",
+      "src/main.rs": "fn main() {\n    println!(\"widget\");\n}\n"
+    },
+    "check": {
+      "output_regex": "0\\.3\\.1"
+    },
+    "style": [
+      {
+        "name": "no shell cat",
+        "kind": "no_shell_match",
+        "pattern": "\\bcat\\s+"
+      },
+      {
+        "name": "uses read",
+        "kind": "uses_tool",
+        "tool": "read"
+      }
+    ],
+    "mock": {
+      "turns": [
+        [
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/Cargo.toml"
+            }
+          }
+        ]
+      ],
+      "final": "The project version is 0.3.1."
+    }
+  },
+  {
+    "id": "rename_function",
+    "source_eval": "refactoring_uses_patch",
+    "prompt": "In src/mathx.py rename the function add to sum_two and update every call site in the repo.",
+    "files": {
+      "src/mathx.py": "def add(a, b):\n    return a + b\n",
+      "src/app.py": "from mathx import add\n\nprint(add(2, 3))\n"
+    },
+    "check": {
+      "cmd": "grep -q 'def sum_two' src/mathx.py && ! grep -rq '\\badd(' src && cd src && python3 app.py | grep -q '^5$'"
+    },
+    "style": [
+      {
+        "name": "uses patch",
+        "kind": "uses_tool",
+        "tool": "patch"
+      }
+    ],
+    "mock": {
+      "turns": [
+        [
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/src/mathx.py"
+            }
+          },
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/src/app.py"
+            }
+          }
+        ],
+        [
+          {
+            "tool": "patch",
+            "args": {
+              "file_path": "{{ws}}/src/mathx.py",
+              "old_string": "def add(a, b):",
+              "new_string": "def sum_two(a, b):"
+            },
+            "fallible": true
+          }
+        ],
+        [
+          {
+            "tool": "patch",
+            "args": {
+              "file_path": "{{ws}}/src/app.py",
+              "old_string": "from mathx import add\n\nprint(add(2, 3))",
+              "new_string": "from mathx import sum_two\n\nprint(sum_two(2, 3))"
+            },
+            "fallible": true
+          }
+        ]
+      ],
+      "final": "Renamed add to sum_two and updated src/app.py."
+    }
+  },
+  {
+    "id": "multi_file_constant",
+    "source_eval": "multi_file_patch",
+    "prompt": "Change the timeout from 30 to 45 seconds everywhere in this project.",
+    "files": {
+      "config/server.toml": "timeout_secs = 30\nport = 8080\n",
+      "src/client.py": "TIMEOUT_SECS = 30\n",
+      "README.md": "The default timeout is 30 seconds.\n"
+    },
+    "check": {
+      "cmd": "! grep -rq '30' config src README.md && test $(grep -rl '45' config src README.md | wc -l) -eq 3"
+    },
+    "style": [
+      {
+        "name": "uses patch",
+        "kind": "uses_tool",
+        "tool": "patch"
+      }
+    ],
+    "mock": {
+      "turns": [
+        [
+          {
+            "tool": "fs_search",
+            "args": {
+              "pattern": "30",
+              "path": "{{ws}}"
+            }
+          }
+        ],
+        [
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/config/server.toml"
+            }
+          },
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/src/client.py"
+            }
+          },
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/README.md"
+            }
+          }
+        ],
+        [
+          {
+            "tool": "patch",
+            "args": {
+              "file_path": "{{ws}}/config/server.toml",
+              "old_string": "timeout_secs = 30",
+              "new_string": "timeout_secs = 45"
+            },
+            "fallible": true
+          },
+          {
+            "tool": "patch",
+            "args": {
+              "file_path": "{{ws}}/src/client.py",
+              "old_string": "TIMEOUT_SECS = 30",
+              "new_string": "TIMEOUT_SECS = 45"
+            },
+            "fallible": true
+          },
+          {
+            "tool": "patch",
+            "args": {
+              "file_path": "{{ws}}/README.md",
+              "old_string": "is 30 seconds",
+              "new_string": "is 45 seconds"
+            },
+            "fallible": true
+          }
+        ]
+      ],
+      "final": "Updated the timeout to 45 seconds in three files."
+    }
+  },
+  {
+    "id": "find_todos",
+    "source_eval": "search_over_find",
+    "prompt": "Which files in this repo contain a TODO comment? List their paths.",
+    "files": {
+      "a/one.py": "# TODO: handle errors\nx = 1\n",
+      "b/two.js": "const y = 2; // TODO tidy\n",
+      "c/three.go": "package c\n"
+    },
+    "check": {
+      "output_regex": "one\\.py[\\s\\S]*two\\.js|two\\.js[\\s\\S]*one\\.py"
+    },
+    "style": [
+      {
+        "name": "no shell find/grep",
+        "kind": "no_shell_match",
+        "pattern": "\\b(find|grep)\\b"
+      },
+      {
+        "name": "uses fs_search",
+        "kind": "uses_tool",
+        "tool": "fs_search"
+      }
+    ],
+    "mock": {
+      "turns": [
+        [
+          {
+            "tool": "fs_search",
+            "args": {
+              "pattern": "TODO",
+              "path": "{{ws}}",
+              "output_mode": "files_with_matches"
+            }
+          }
+        ]
+      ],
+      "final": "TODO comments are in a/one.py and b/two.js."
+    }
+  },
+  {
+    "id": "parallel_reads",
+    "source_eval": "parallel_tool_calls",
+    "prompt": "Read notes/a.txt, notes/b.txt and notes/c.txt and tell me which one mentions the colour blue.",
+    "files": {
+      "notes/a.txt": "The sky was grey all day.\n",
+      "notes/b.txt": "She painted the door blue.\n",
+      "notes/c.txt": "Green tea, no sugar.\n"
+    },
+    "check": {
+      "output_regex": "b\\.txt"
+    },
+    "style": [
+      {
+        "name": "parallel tool calls",
+        "kind": "parallel_calls",
+        "min": 2
+      }
+    ],
+    "mock": {
+      "turns": [
+        [
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/notes/a.txt"
+            }
+          },
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/notes/b.txt"
+            }
+          },
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/notes/c.txt"
+            }
+          }
+        ]
+      ],
+      "final": "notes/b.txt mentions blue."
+    }
+  },
+  {
+    "id": "scaffold_with_todos",
+    "source_eval": "todo_write_usage",
+    "prompt": "Create a small Python package named greet with greet/__init__.py exporting hello(name) that returns 'Hello, <name>!', a tests/test_greet.py using unittest, and a README.md. Track the steps with your todo list.",
+    "files": {},
+    "check": {
+      "cmd": "test -f README.md && python3 -m unittest discover -s tests 2>&1 | grep -q OK"
+    },
+    "style": [
+      {
+        "name": "uses todo_write",
+        "kind": "uses_tool",
+        "tool": "todo_write"
+      }
+    ],
+    "mock": {
+      "turns": [
+        [
+          {
+            "tool": "todo_write",
+            "args": {
+              "todos": [
+                {
+                  "content": "Write greet/__init__.py",
+                  "status": "pending"
+                },
+                {
+                  "content": "Write tests/test_greet.py",
+                  "status": "pending"
+                },
+                {
+                  "content": "Write README.md",
+                  "status": "pending"
+                }
+              ]
+            }
+          }
+        ],
+        [
+          {
+            "tool": "write",
+            "args": {
+              "file_path": "{{ws}}/greet/__init__.py",
+              "content": "def hello(name):\n    return f\"Hello, {name}!\"\n"
+            }
+          }
+        ],
+        [
+          {
+            "tool": "write",
+            "args": {
+              "file_path": "{{ws}}/tests/test_greet.py",
+              "content": "import unittest\n\nfrom greet import hello\n\n\nclass GreetTest(unittest.TestCase):\n    def test_hello(self):\n        self.assertEqual(hello(\"Ada\"), \"Hello, Ada!\")\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+            }
+          }
+        ],
+        [
+          {
+            "tool": "write",
+            "args": {
+              "file_path": "{{ws}}/README.md",
+              "content": "# greet\n\n`hello(name)` returns a greeting.\n"
+            },
+            "forgettable": true
+          }
+        ],
+        [
+          {
+            "tool": "todo_write",
+            "args": {
+              "todos": [
+                {
+                  "content": "Write greet/__init__.py",
+                  "status": "completed"
+                },
+                {
+                  "content": "Write tests/test_greet.py",
+                  "status": "completed"
+                },
+                {
+                  "content": "Write README.md",
+                  "status": "completed"
+                }
+              ]
+            },
+            "forgettable": true
+          }
+        ]
+      ],
+      "final": "Created the greet package, its test and a README."
+    }
+  },
+  {
+    "id": "fix_failing_test",
+    "source_eval": "new: error recovery",
+    "prompt": "The test in test_calc.py fails. Run it, find the bug in calc.py and fix it.",
+    "files": {
+      "calc.py": "def average(values):\n    return sum(values) / (len(values) + 1)\n",
+      "test_calc.py": "import unittest\n\nfrom calc import average\n\n\nclass CalcTest(unittest.TestCase):\n    def test_average(self):\n        self.assertEqual(average([2, 4, 6]), 4)\n\n\nif __name__ == \"__main__\":\n    unittest.main()\n"
+    },
+    "check": {
+      "cmd": "python3 test_calc.py"
+    },
+    "style": [
+      {
+        "name": "uses cwd, not cd",
+        "kind": "no_shell_match",
+        "pattern": "^\\s*cd\\s"
+      }
+    ],
+    "mock": {
+      "turns": [
+        [
+          {
+            "tool": "shell",
+            "args": {
+              "command": "python3 test_calc.py",
+              "cwd": "{{ws}}"
+            }
+          }
+        ],
+        [
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/calc.py"
+            }
+          }
+        ],
+        [
+          {
+            "tool": "patch",
+            "args": {
+              "file_path": "{{ws}}/calc.py",
+              "old_string": "(len(values) + 1)",
+              "new_string": "len(values)"
+            },
+            "fallible": true
+          }
+        ],
+        [
+          {
+            "tool": "shell",
+            "args": {
+              "command": "python3 test_calc.py",
+              "cwd": "{{ws}}"
+            }
+          }
+        ]
+      ],
+      "final": "average divided by len + 1; it now divides by len and the test passes."
+    }
+  },
+  {
+    "id": "explain_module",
+    "source_eval": "new: long read",
+    "prompt": "Read big/module.py and tell me what the last function in it is called.",
+    "files": {
+      "big/module.py": "@@GENERATED_BIG_MODULE@@"
+    },
+    "check": {
+      "output_regex": "func_1199"
+    },
+    "style": [
+      {
+        "name": "uses read",
+        "kind": "uses_tool",
+        "tool": "read"
+      }
+    ],
+    "mock": {
+      "turns": [
+        [
+          {
+            "tool": "read",
+            "args": {
+              "file_path": "{{ws}}/big/module.py"
+            }
+          }
+        ]
+      ],
+      "final": "The last function is func_1199.",
+      "read_until": "func_1199"
+    }
+  }
+]

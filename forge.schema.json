@@ -71,6 +71,11 @@
         "null"
       ]
     },
+    "doom_loop_detection": {
+      "description": "Enables the doom-loop detector that watches for repeated tool-call\npatterns and adds a reminder to the request.",
+      "type": "boolean",
+      "default": false
+    },
     "dynamic_runtime": {
       "description": "Enables the `:dynamic` runtime option.\n\nWhen set to `true`, the `:dynamic` command opens a full-screen terminal\nwindow where the context (agent and compaction budget) and sight\n(permission prompts and how much of files, searches, web pages and the\nworkspace each tool call shows) of a new session are chosen before it\nstarts. Defaults to `false`, which leaves `:dynamic` inert.",
       "type": "boolean",
@@ -348,6 +353,16 @@
           "type": "null"
         }
       ]
+    },
+    "tool_error_reflection": {
+      "description": "Appends the \"deeply reflect\" instruction to every failed tool call's\nerror message. Turn off to send the plain error only.",
+      "type": "boolean",
+      "default": false
+    },
+    "tool_retry_message": {
+      "description": "Appends the retry coaching message (attempts left, next steps) to\nevery failed tool call's result. Turn off to keep only the error; the\n`max_tool_failure_per_turn` cap still applies either way.",
+      "type": "boolean",
+      "default": false
     },
     "tool_supported": {
       "description": "Whether tool use is supported in the current environment; when false,\nall tool calls are disabled.",

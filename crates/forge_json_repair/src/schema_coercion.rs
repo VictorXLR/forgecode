@@ -121,62 +121,8 @@ fn coerce_value_with_schema_object(
         return Value::Object(map);
     }
 
-    // Handle arrays
-    if let Value::Array(arr) = value {
-        // Check for prefixItems first (JSON Schema 2020-12 for tuples)
-        if let Some(prefix_items_value) = schema.get("prefixItems")
-            && let Some(item_schemas) = prefix_items_value.as_array()
-        {
-            // Array of schemas (tuple validation)
-            return Value::Array(
-                arr.into_iter()
-                    .enumerate()
-                    .map(|(i, item)| {
-                        if let Some(schema_value) = item_schemas.get(i)
-                            && let Ok(schema) =
-                                serde_json::from_value::<Schema>(schema_value.clone())
-                        {
-                            return coerce_value_with_schema(item, &schema, root_schema);
-                        }
-                        item
-                    })
-                    .collect(),
-            );
-        }
-
-        // Check for items (older JSON Schema drafts)
-        if let Some(items_schema_value) = schema.get("items") {
-            // Check if it's a single schema or array of schemas
-            if items_schema_value.is_object() || items_schema_value.is_boolean() {
-                // Single schema for all items
-                if let Ok(item_schema) =
-                    serde_json::from_value::<Schema>(items_schema_value.clone())
-                {
-                    return Value::Array(
-                        arr.into_iter()
-                            .map(|item| coerce_value_with_schema(item, &item_schema, root_schema))
-                            .collect(),
-                    );
-                }
-            } else if let Some(item_schemas) = items_schema_value.as_array() {
-                // Array of schemas (tuple validation)
-                return Value::Array(
-                    arr.into_iter()
-                        .enumerate()
-                        .map(|(i, item)| {
-                            if let Some(schema_value) = item_schemas.get(i)
-                                && let Ok(schema) =
-                                    serde_json::from_value::<Schema>(schema_value.clone())
-                            {
-                                return coerce_value_with_schema(item, &schema, root_schema);
-                            }
-                            item
-                        })
-                        .collect(),
-                );
-            }
-        }
-        return Value::Array(arr);
+    if value.is_array() {
+        return coerce_array_value(value, schema, root_schema);
     }
 
     // If schema has specific instance types, try to coerce the value

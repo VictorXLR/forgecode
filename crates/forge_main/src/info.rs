@@ -766,9 +766,9 @@ mod tests {
         use fake::{Fake, Faker};
         let mut fixture: Environment = Faker.fake();
         fixture = fixture.os(os.to_string());
-        if let Some(home_path) = home {
-            fixture = fixture.home(PathBuf::from(home_path));
-        }
+        // Faker fills `home` with a random path, so set it explicitly; a
+        // random home such as "" made the "no home" test fail at random.
+        fixture.home = home.map(PathBuf::from);
         fixture
     }
 

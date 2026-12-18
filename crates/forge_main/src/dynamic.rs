@@ -221,7 +221,7 @@ impl DynamicForm {
 
     /// Returns the selected field.
     pub fn field(&self) -> Field {
-        Field::ALL[self.selected]
+        Field::ALL.get(self.selected).copied().unwrap_or(Field::Agent)
     }
 
     /// Returns the displayed value of `field`.
@@ -334,7 +334,9 @@ impl DynamicForm {
                     .position(|agent| *agent == self.session.agent)
                     .unwrap_or_default() as isize;
                 let next = (current + step).rem_euclid(len) as usize;
-                self.session.agent = self.agents[next].clone();
+                if let Some(agent) = self.agents.get(next) {
+                    self.session.agent = agent.clone();
+                }
             }
             Field::Restricted => self.session.restricted = !self.session.restricted,
             _ => {}

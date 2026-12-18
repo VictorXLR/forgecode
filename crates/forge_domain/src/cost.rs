@@ -342,7 +342,11 @@ fn pricing_for_prompt(model_id: &str, prompt_tokens: u64) -> Option<ModelPricing
     let m = normalized.replace(['_', '.'], "-");
 
     // --- Anthropic Claude ---
-    if m.contains("claude") || m.starts_with("opus") || m.starts_with("sonnet") || m.starts_with("haiku") {
+    if m.contains("claude")
+        || m.starts_with("opus")
+        || m.starts_with("sonnet")
+        || m.starts_with("haiku")
+    {
         if m.contains("opus-4-5") || m.contains("opus-4-6") || m.contains("opus-4-7") {
             return Some(ModelPricing::new(5.0, 0.50, 25.0));
         }
@@ -570,7 +574,8 @@ impl TurnUsage {
 
         if let Some(cost) = self.reported_cost {
             if cost > 0.0
-                || pricing.is_some_and(|p| p.input_per_million == 0.0 && p.output_per_million == 0.0)
+                || pricing
+                    .is_some_and(|p| p.input_per_million == 0.0 && p.output_per_million == 0.0)
             {
                 return (cost, CostSource::Reported, cache_savings);
             }
@@ -581,8 +586,11 @@ impl TurnUsage {
         }
 
         if let Some(p) = pricing {
-            let estimated =
-                p.estimate_cost(self.prompt_tokens, self.cached_tokens, self.completion_tokens);
+            let estimated = p.estimate_cost(
+                self.prompt_tokens,
+                self.cached_tokens,
+                self.completion_tokens,
+            );
             return (estimated, CostSource::Estimated, cache_savings);
         }
 
@@ -625,13 +633,7 @@ impl ConversationUsageRecord {
     /// * `created_at` - Conversation creation timestamp.
     /// * `timestamp` - Effective activity timestamp.
     pub fn new(id: ConversationId, created_at: DateTime<Utc>, timestamp: DateTime<Utc>) -> Self {
-        Self {
-            id,
-            title: None,
-            created_at,
-            timestamp,
-            turns: Vec::new(),
-        }
+        Self { id, title: None, created_at, timestamp, turns: Vec::new() }
     }
 
     /// Extracts a `ConversationUsageRecord` from persisted conversation fields
@@ -887,8 +889,13 @@ impl CostReport {
 
         // Include AllTime row if the user explicitly focused on AllTime.
         let focused = if focused_period == CostPeriod::AllTime {
-            let all_summary =
-                aggregate_window(records, CostPeriod::AllTime, now, tz_offset_secs, &month_label);
+            let all_summary = aggregate_window(
+                records,
+                CostPeriod::AllTime,
+                now,
+                tz_offset_secs,
+                &month_label,
+            );
             windows.push(all_summary.clone());
             all_summary
         } else {
@@ -1024,7 +1031,8 @@ fn aggregate_window(
             }
             cost_source = cost_source.combine(source);
             prompt_tokens = prompt_tokens.saturating_add(turn.prompt_tokens);
-            cached_tokens = cached_tokens.saturating_add(turn.cached_tokens.min(turn.prompt_tokens));
+            cached_tokens =
+                cached_tokens.saturating_add(turn.cached_tokens.min(turn.prompt_tokens));
             completion_tokens = completion_tokens.saturating_add(turn.completion_tokens);
             cache_savings += savings;
             turns += 1;
@@ -1243,8 +1251,8 @@ fn build_top_sessions(
                 .filter(|t| !t.is_empty())
                 .map(ToString::to_string)
                 .unwrap_or_else(|| {
-                    let id_str = record.id.to_string();
-                    format!("Session {}", &id_str[..id_str.len().min(8)])
+                    let short_id: String = record.id.to_string().chars().take(8).collect();
+                    format!("Session {short_id}")
                 });
 
             SessionCostSummary {
@@ -1309,12 +1317,7 @@ fn build_daily_series(
         let date = start_date + Duration::days(offset_day);
         buckets.insert(
             date,
-            DayAcc {
-                cost: 0.0,
-                tokens: 0,
-                sessions: HashSet::new(),
-                turns: 0,
-            },
+            DayAcc { cost: 0.0, tokens: 0, sessions: HashSet::new(), turns: 0 },
         );
     }
 
@@ -1474,8 +1477,8 @@ mod tests {
     #[test]
     fn test_model_pricing_estimate_cost_and_cache_savings() {
         let pricing = ModelPricing::new(3.0, 0.30, 15.0);
-        // 1,000,000 prompt tokens of which 800,000 are cached + 100,000 completion tokens
-        // Uncached input: 200K * $3/1M = $0.60
+        // 1,000,000 prompt tokens of which 800,000 are cached + 100,000
+        // completion tokens Uncached input: 200K * $3/1M = $0.60
         // Cached input:   800K * $0.30/1M = $0.24
         // Output:         100K * $15/1M = $1.50
         // Total = $2.34
@@ -1505,7 +1508,8 @@ mod tests {
     #[test]
     fn test_cost_report_aggregates_all_five_windows() {
         let records = vec![
-            // 2 hours ago (inside 24h, 7d, 30d, 90d, current month Dec 2026) -> $1.00 reported
+            // 2 hours ago (inside 24h, 7d, 30d, 90d, current month Dec 2026) ->
+            // $1.00 reported
             fixture_record(
                 2,
                 Some("Recent fix"),
@@ -1518,7 +1522,8 @@ mod tests {
                         .reported_cost(1.0),
                 ],
             ),
-            // 3 days ago (inside 7d, 30d, 90d, current month Dec 2026) -> $2.00 reported
+            // 3 days ago (inside 7d, 30d, 90d, current month Dec 2026) -> $2.00
+            // reported
             fixture_record(
                 72,
                 Some("Refactor auth"),
@@ -1531,7 +1536,8 @@ mod tests {
                         .reported_cost(2.0),
                 ],
             ),
-            // 20 days ago (Nov 25 -> inside 30d & 90d, NOT current month Dec 2026) -> $4.00
+            // 20 days ago (Nov 25 -> inside 30d & 90d, NOT current month Dec
+            // 2026) -> $4.00
             fixture_record(
                 20 * 24,
                 Some("November work"),
@@ -1577,18 +1583,21 @@ mod tests {
         assert!((cost_for(CostPeriod::Last90Days) - 15.0).abs() < 1e-9);
         assert!((cost_for(CostPeriod::CurrentMonth) - 3.0).abs() < 1e-9);
 
-        // Projection: $3.00 over 15 days of Dec (31 days) -> $0.20/day -> $6.20 projected
+        // Projection: $3.00 over 15 days of Dec (31 days) -> $0.20/day -> $6.20
+        // projected
         assert_eq!(actual.projection.days_elapsed, 15);
         assert_eq!(actual.projection.days_in_month, 31);
         assert!((actual.projection.projected_month_total - 6.2).abs() < 1e-9);
 
-        // Focused on 30d -> 3 models sorted by cost descending: opus ($4), codex ($2), sonnet ($1)
+        // Focused on 30d -> 3 models sorted by cost descending: opus ($4),
+        // codex ($2), sonnet ($1)
         assert_eq!(actual.by_model.len(), 3);
         assert_eq!(actual.by_model[0].model, "anthropic/claude-opus-4-6");
         assert_eq!(actual.by_model[1].model, "openai/gpt-5.3-codex");
         assert_eq!(actual.by_model[2].model, "anthropic/claude-sonnet-4");
 
-        // Top sessions in 30d -> November work ($4), Refactor auth ($2), Recent fix ($1)
+        // Top sessions in 30d -> November work ($4), Refactor auth ($2), Recent
+        // fix ($1)
         assert_eq!(actual.top_sessions.len(), 3);
         assert_eq!(actual.top_sessions[0].title, "November work");
     }

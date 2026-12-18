@@ -3,10 +3,10 @@
 
 <p align="center"><code>curl -fsSL https://forgecode.dev/cli | sh</code></p>
 
-[![CI Status](https://img.shields.io/github/actions/workflow/status/tailcallhq/forgecode/ci.yml?style=for-the-badge)](https://github.com/tailcallhq/forgecode/actions)
-[![GitHub Release](https://img.shields.io/github/v/release/tailcallhq/forgecode?style=for-the-badge)](https://github.com/tailcallhq/forgecode/releases)
+[![CI Status](https://img.shields.io/github/actions/workflow/status/victorxlr/forgecode/ci.yml?style=for-the-badge)](https://github.com/victorxlr/forgecode/actions)
 [![Discord](https://img.shields.io/discord/1044859667798568962?style=for-the-badge&cacheSeconds=120&logo=discord)](https://discord.gg/kRZBPpkgwq)
-[![CLA assistant](https://cla-assistant.io/readme/badge/tailcallhq/forgecode?style=for-the-badge)](https://cla-assistant.io/tailcallhq/forgecode)
+
+> This is a fork of [tailcallhq/forgecode](https://github.com/tailcallhq/forgecode). The install script at `forgecode.dev` installs the upstream release; to run this fork, build it from source (see [Installation](#installation)).
 
 ![Code-Forge Demo](https://assets.antinomy.ai/images/forge_demo_2x.gif)
 
@@ -39,12 +39,13 @@
   - [Provider Configuration](#provider-configuration)
     - [Managing Provider Credentials](#managing-provider-credentials)
     - [Deprecated: Environment Variables](#deprecated-environment-variables)
-  - [forge.yaml Configuration Options](#forgeyaml-configuration-options)
+  - [Configuration File (`.forge.toml`)](#configuration-file-forgetoml)
   - [Environment Variables](#environment-variables)
   - [MCP Configuration](#mcp-configuration)
   - [Example Use Cases](#example-use-cases)
   - [Usage in Multi-Agent Workflows](#usage-in-multi-agent-workflows)
 - [Documentation](#documentation)
+- [Installation](#installation)
 - [Community](#community)
 - [Support Us](#support-us)
 
@@ -54,7 +55,7 @@
 
 ## Quickstart
 
-To get started with Forge, run the command below:
+To get started with upstream Forge, run the command below (to run this fork instead, see [Installation](#installation)):
 
 ```bash
 curl -fsSL https://forgecode.dev/cli | sh
@@ -307,7 +308,7 @@ Forge saves every conversation. You can switch between them like switching direc
 
 ### Session & Configuration
 
-Some commands change settings for the current session only. Others persist to your config file (`~/forge/.forge.toml`). The distinction matters:
+Some commands change settings for the current session only. Others persist to your config file (`~/.forge/.forge.toml`; see [Configuration File](#configuration-file-forgetoml)). The distinction matters:
 
 ```zsh
 # Session-only (reset when you close the terminal; not saved to config)
@@ -365,18 +366,30 @@ Use `:skill` to list available skills. The AI invokes them automatically when re
 | Location | Path | Scope |
 |---|---|---|
 | Project-local | `.forge/skills/<name>/SKILL.md` | This project only |
-| Global | `~/forge/skills/<name>/SKILL.md` | All projects |
+| Shared agent skills | `~/.agents/skills/<name>/SKILL.md` | All projects |
+| Global | `~/.forge/skills/<name>/SKILL.md` | All projects |
 | Built-in | Embedded in binary | Always available |
 
-Project-local skills override global ones, which override built-in ones. To scaffold a new skill, ask: `: create a new skill`.
+Project-local skills override shared agent skills, which override global ones, which override built-in ones. To scaffold a new skill, ask: `: create a new skill`.
 
 ### Customizing Agent Behavior
 
-**`AGENTS.md`:** Create this file in your project root (or `~/forge/AGENTS.md` globally) to give all agents persistent instructions such as coding conventions, commit message style, and things to avoid. Forge reads it automatically at the start of every conversation.
+**`AGENTS.md`:** Create this file in your project root (or `~/.forge/AGENTS.md` globally) to give all agents persistent instructions such as coding conventions, commit message style, and things to avoid. Forge reads every `AGENTS.md` it finds in `~/.forge/`, the git repository root and the current directory, and adds them to the system prompt of every conversation. This is where rules that older docs put under `custom_rules:` in `forge.yaml` now belong.
 
-**Custom agents:** Place a `.md` file with YAML front-matter in `.forge/agents/` (project) or `~/forge/agents/` (global) to define additional agents with their own models, tools, and system prompts. Project-local agents override global ones. The built-in agent files in `crates/forge_repo/src/agents/` are good examples of the format.
+**Custom agents:** Place a `.md` file with YAML front-matter in `.forge/agents/` (project) or `~/.forge/agents/` (global) to define additional agents with their own models, tools, system prompts and per-agent `custom_rules`. Project-local agents override global ones. The built-in agent files in `crates/forge_repo/src/agents/` are good examples of the format.
 
-**Custom commands:** Place YAML files in `.forge/commands/` (project) or `~/forge/commands/` (global) to define shortcut commands available via `:commandname`. Commands can also be defined inline in `forge.yaml` under the `commands:` key.
+**Custom commands:** Place Markdown files with YAML front-matter in `.forge/commands/` (project) or `~/.forge/commands/` (global) to define shortcut commands available via `:commandname`. The front-matter holds `name` and `description`; the Markdown body is the prompt, and `{{parameters}}` in the body is replaced with whatever you type after the command. Project commands override global ones, which override the built-in ones. For example, `.forge/commands/refactor.md`:
+
+```markdown
+---
+name: refactor
+description: Refactor the given code for readability
+---
+
+Refactor {{parameters}} to improve readability and performance. Keep behaviour unchanged.
+```
+
+Then run `:refactor src/parser.rs`. The built-in [`commands/github-pr-description.md`](commands/github-pr-description.md) is another example.
 
 ### Semantic Search (Workspace)
 
@@ -387,7 +400,7 @@ Project-local skills override global ones, which override built-in ones. To scaf
 :workspace-info           # Show workspace details
 ```
 
-After running `:sync`, the AI can search your codebase by meaning rather than exact text matches. Indexing sends file content to the workspace server, which defaults to `https://api.forgecode.dev`. Set `FORGE_WORKSPACE_SERVER_URL` to override this if self-hosting.
+After running `:sync`, the AI can search your codebase by meaning rather than exact text matches. Indexing sends file content to the Forge services server, which defaults to `https://api.forgecode.dev/`. Set `services_url` in `.forge.toml` (or `FORGE_SERVICES_URL`) to override this if self-hosting.
 
 ### Quick Reference: All `:` Commands
 
@@ -474,6 +487,14 @@ forge provider login                     # Add or update provider credentials (i
 forge provider logout                    # Remove provider credentials
 forge list provider                      # List supported providers
 
+# Configuration (~/.forge/.forge.toml)
+forge config path                        # Print the config file path
+forge config list                        # Show configuration values
+forge config get model                   # Show the default model (also: provider, commit, suggest, reasoning-effort, service-tier)
+forge config set model <provider> <model>  # Set the default provider and model
+forge config set reasoning-effort high   # Set the default reasoning effort
+forge config migrate                     # Move a legacy ~/forge directory to ~/.forge
+
 # Models & agents
 forge list model                         # List available models
 forge list agent                         # List available agents
@@ -534,6 +555,8 @@ forge provider list
 The model picker lists models for your configured providers. `forge list provider --porcelain` shows provider IDs, and `forge list model --porcelain` shows model/provider pairs. A `[[providers]]` entry that supplies its own `models` replaces that provider’s built-in list.
 
 Maintainers can refresh the embedded OpenCode Models and Go entries from the [public model lists](https://opencode.ai/docs/console/api/models) with `python3 scripts/refresh-opencode-models.py`.
+
+To choose the default model for a provider, run `forge config set model <provider_id> <model_id>` or set the `[session]` table in `.forge.toml`, as the snippets below show.
 
 For backward compatibility, Forge still supports environment variables. On first run, any credentials found in environment variables will be automatically migrated to file-based storage.
 
@@ -621,9 +644,11 @@ ORCAROUTER_API_KEY=<your_orcarouter_api_key>
 META_API_KEY=<your_meta_model_api_key>
 ```
 
-```yaml
-# forge.yaml
-model: muse-spark-1.1
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "meta"
+model_id = "muse-spark-1.1"
 ```
 
 </details>
@@ -636,9 +661,11 @@ model: muse-spark-1.1
 IO_INTELLIGENCE_API_KEY=<your_io_intelligence_api_key>
 ```
 
-```yaml
-# forge.yaml
-model: meta-llama/Llama-3.3-70B-Instruct
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "io_intelligence"
+model_id = "meta-llama/Llama-3.3-70B-Instruct"
 ```
 
 </details>
@@ -651,9 +678,11 @@ model: meta-llama/Llama-3.3-70B-Instruct
 OPENAI_API_KEY=<your_openai_api_key>
 ```
 
-```yaml
-# forge.yaml
-model: gpt-6.2-sol
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "openai"
+model_id = "gpt-6.2-sol"
 ```
 
 </details>
@@ -666,9 +695,11 @@ model: gpt-6.2-sol
 ANTHROPIC_API_KEY=<your_anthropic_api_key>
 ```
 
-```yaml
-# forge.yaml
-model: claude-sonnet-5-5
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "anthropic"
+model_id = "claude-sonnet-5-5"
 ```
 
 </details>
@@ -707,16 +738,18 @@ LOCATION=<your_location>
 VERTEX_AI_AUTH_TOKEN=<your_auth_token>
 ```
 
-```yaml
-# forge.yaml
-model: google/gemini-2.5-pro
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "vertex_ai"
+model_id = "google/gemini-2.5-pro"
 ```
 
 **Available Models:**
 - Claude models: `claude-sonnet-4@20250514`
 - Gemini models: `gemini-2.5-pro`, `gemini-2.0-flash`
 
-Use the `/model` command in Forge CLI to see all available models.
+Use the `:model` command (or `forge list model`) to see all available models.
 
 </details>
 
@@ -729,9 +762,11 @@ OPENAI_API_KEY=<your_provider_api_key>
 OPENAI_URL=<your_provider_url>
 ```
 
-```yaml
-# forge.yaml
-model: <provider-specific-model>
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "openai_compatible"
+model_id = "<provider-specific-model>"
 ```
 
 </details>
@@ -744,9 +779,11 @@ model: <provider-specific-model>
 GROQ_API_KEY=<your_groq_api_key>
 ```
 
-```yaml
-# forge.yaml
-model: openai/gpt-oss-120b
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "groq"
+model_id = "openai/gpt-oss-120b"
 ```
 
 </details>
@@ -785,9 +822,11 @@ OPENAI_API_KEY=<your_bedrock_gateway_api_key>
 OPENAI_URL=<your_bedrock_gateway_base_url>
 ```
 
-```yaml
-# forge.yaml
-model: anthropic.claude-3-opus
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "openai_compatible"
+model_id = "anthropic.claude-3-opus"
 ```
 
 </details>
@@ -800,9 +839,11 @@ model: anthropic.claude-3-opus
 FORGE_API_KEY=<your_forge_api_key>
 ```
 
-```yaml
-# forge.yaml
-model: claude-3.7-sonnet
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "forge"
+model_id = "claude-3.7-sonnet"
 ```
 
 </details>
@@ -811,24 +852,167 @@ model: claude-3.7-sonnet
 
 ---
 
-### forge.yaml Configuration Options
+### Configuration File (`.forge.toml`)
+
+Forge reads one TOML config file, `.forge.toml`, from its config directory:
+
+- `~/.forge/.forge.toml` by default.
+- `~/forge/.forge.toml` if a legacy `~/forge` directory exists. Run `forge config migrate` to move it to `~/.forge`.
+- `$FORGE_CONFIG/.forge.toml` if the `FORGE_CONFIG` environment variable is set.
+
+Run `forge config path` to print the path in use, `:config` (or `forge config list`) to show the effective configuration, and `:config-edit` to open the file in your editor. There is no per-project config file; per-project behaviour comes from `AGENTS.md`, `.forge/agents/`, `.forge/commands/`, `.forge/skills/` and `.mcp.json` (see [Customizing Agent Behavior](#customizing-agent-behavior)).
+
+Settings are merged in this order, with later sources winning:
+
+1. The built-in defaults in [`crates/forge_config/.forge.toml`](crates/forge_config/.forge.toml).
+2. Your `.forge.toml`.
+3. `FORGE_*` environment variables, including ones loaded from `.env` files (see [Environment Variables](#environment-variables)).
+
+Every key and its type is listed in [`forge.schema.json`](forge.schema.json). The most common ones follow.
+
+<details>
+<summary><strong>Default Model</strong></summary>
+
+The default provider and model live in the `[session]` table. `[commit]` and `[suggest]` set the model used by `forge commit` and `forge suggest`. Use the provider IDs from `forge list provider --porcelain`.
+
+```toml
+# ~/.forge/.forge.toml
+[session]
+provider_id = "anthropic"
+model_id = "claude-sonnet-5-5"
+
+[commit]
+provider_id = "anthropic"
+model_id = "claude-haiku-5-5"
+```
+
+The same settings can be written from the command line:
+
+```bash
+forge config set model anthropic claude-sonnet-5-5
+forge config set commit anthropic claude-haiku-5-5
+forge config set suggest anthropic claude-haiku-5-5
+forge config set reasoning-effort high
+```
+
+</details>
+
+<details>
+<summary><strong>Sampling and Reasoning</strong></summary>
+
+These apply to every agent unless the agent's own definition sets them.
+
+```toml
+# ~/.forge/.forge.toml
+temperature = 0.7   # 0.0–2.0; lower is more focused, higher is more varied
+top_p = 0.8         # 0.0–1.0
+top_k = 30          # 1–1000
+max_tokens = 20480  # maximum tokens per response
+
+[reasoning]
+enabled = true
+effort = "medium"   # none, minimal, low, medium, high, xhigh, max
+```
+
+</details>
+
+<details>
+<summary><strong>Turn Limits</strong></summary>
+
+`max_requests_per_turn` limits how many requests an agent can make in one turn (default 100). When the limit is reached, Forge asks whether you want to continue. `max_tool_failure_per_turn` limits how many tool failures are allowed in one turn before Forge stops and asks the same question (default 3).
+
+```toml
+# ~/.forge/.forge.toml
+max_requests_per_turn = 50
+max_tool_failure_per_turn = 3
+```
+
+</details>
+
+<details>
+<summary><strong>Context Compaction</strong></summary>
+
+Controls when Forge summarises older messages to keep the context small.
+
+```toml
+# ~/.forge/.forge.toml
+[compact]
+token_threshold = 100000   # compact once the context passes this many tokens
+message_threshold = 200    # or this many messages
+retention_window = 6       # recent messages always kept as they are
+eviction_window = 0.2      # share of the context that may be summarised
+max_tokens = 2000          # size of the summary
+on_turn_end = false
+```
+
+</details>
+
+<details>
+<summary><strong>Tool Limits</strong></summary>
+
+```toml
+# ~/.forge/.forge.toml
+tool_timeout_secs = 300            # a tool call is cancelled after this long
+max_read_lines = 2000              # lines returned by one file read
+max_line_chars = 2000              # characters per line when reading a file
+max_search_lines = 1000            # lines returned by one search
+max_search_result_bytes = 10240    # bytes returned by one search
+max_fetch_chars = 50000            # characters returned by one URL fetch
+max_stdout_line_chars = 500        # characters per line of shell output
+max_image_size_bytes = 262144      # largest image or PDF the read tool accepts
+```
+
+</details>
+
+<details>
+<summary><strong>Custom Providers</strong></summary>
+
+A `[[providers]]` entry adds a provider, or overrides a built-in one with the same `id`. A provider that supplies its own `models` replaces that provider's built-in model list.
+
+```toml
+# ~/.forge/.forge.toml
+[[providers]]
+id = "my_provider"
+url = "http://localhost:8000/v1/chat/completions"
+models = "http://localhost:8000/v1/models"
+response_type = "OpenAI"
+api_key_var = "MY_PROVIDER_API_KEY"
+```
+
+</details>
+
+<details>
+<summary><strong>Updates</strong></summary>
+
+```toml
+# ~/.forge/.forge.toml
+[updates]
+auto_update = true
+frequency = "daily"   # daily, weekly, always, never
+```
+
+</details>
 
 ### Environment Variables
 
-Forge supports several environment variables for advanced configuration and fine-tuning. These can be set in your `.env` file or system environment.
+Every key in `.forge.toml` can also be set with an environment variable: write the key in upper case after `FORGE_`, and use a double underscore for a key inside a table. For example, `tool_timeout_secs` becomes `FORGE_TOOL_TIMEOUT_SECS` and `retry.max_attempts` becomes `FORGE_RETRY__MAX_ATTEMPTS`. `FORGE_RETRY__STATUS_CODES` and `FORGE_HTTP__ROOT_CERT_PATHS` take comma-separated lists.
+
+Forge also loads `.env` files from the current directory and every parent directory. A variable already set in your shell wins over a `.env` file, and a `.env` file closer to the current directory wins over one further up.
 
 <details>
 <summary><strong>Retry Configuration</strong></summary>
 
-Control how Forge handles retry logic for failed requests:
+Control how Forge retries failed requests:
 
 ```bash
 # .env
-FORGE_RETRY_INITIAL_BACKOFF_MS=1000    # Initial backoff time in milliseconds (default: 1000)
-FORGE_RETRY_BACKOFF_FACTOR=2           # Multiplier for backoff time (default: 2)
-FORGE_RETRY_MAX_ATTEMPTS=3             # Maximum retry attempts (default: 3)
-FORGE_SUPPRESS_RETRY_ERRORS=false      # Suppress retry error messages (default: false)
-FORGE_RETRY_STATUS_CODES=429,500,502   # HTTP status codes to retry (default: 429,500,502,503,504)
+FORGE_RETRY__INITIAL_BACKOFF_MS=200    # Initial backoff in milliseconds (default: 200)
+FORGE_RETRY__MIN_DELAY_MS=1000         # Minimum delay between attempts in milliseconds (default: 1000)
+FORGE_RETRY__BACKOFF_FACTOR=2          # Multiplier for the backoff (default: 2)
+FORGE_RETRY__MAX_ATTEMPTS=8            # Maximum retry attempts (default: 8)
+FORGE_RETRY__MAX_DELAY_SECS=60         # Upper bound on the delay between attempts (default: none)
+FORGE_RETRY__SUPPRESS_ERRORS=false     # Hide retry error messages (default: false)
+FORGE_RETRY__STATUS_CODES=429,500,502  # HTTP status codes to retry (default: 429,500,502,503,504,408,522,524,520,529)
 ```
 
 </details>
@@ -836,40 +1020,46 @@ FORGE_RETRY_STATUS_CODES=429,500,502   # HTTP status codes to retry (default: 42
 <details>
 <summary><strong>HTTP Configuration</strong></summary>
 
-Fine-tune HTTP client behavior for API requests:
+Fine-tune the HTTP client used for API requests:
 
 ```bash
 # .env
-FORGE_HTTP_CONNECT_TIMEOUT=30              # Connection timeout in seconds (default: 30)
-FORGE_HTTP_READ_TIMEOUT=900                # Read timeout in seconds (default: 900)
-FORGE_HTTP_POOL_IDLE_TIMEOUT=90            # Pool idle timeout in seconds (default: 90)
-FORGE_HTTP_POOL_MAX_IDLE_PER_HOST=5        # Max idle connections per host (default: 5)
-FORGE_HTTP_MAX_REDIRECTS=10                # Maximum redirects to follow (default: 10)
-FORGE_HTTP_USE_HICKORY=false               # Use Hickory DNS resolver (default: false)
-FORGE_HTTP_TLS_BACKEND=default             # TLS backend: "default" or "rustls" (default: "default")
-FORGE_HTTP_MIN_TLS_VERSION=1.2             # Minimum TLS version: "1.0", "1.1", "1.2", "1.3"
-FORGE_HTTP_MAX_TLS_VERSION=1.3             # Maximum TLS version: "1.0", "1.1", "1.2", "1.3"
-FORGE_HTTP_ADAPTIVE_WINDOW=true            # Enable HTTP/2 adaptive window (default: true)
-FORGE_HTTP_KEEP_ALIVE_INTERVAL=60          # Keep-alive interval in seconds (default: 60, use "none"/"disabled" to disable)
-FORGE_HTTP_KEEP_ALIVE_TIMEOUT=10           # Keep-alive timeout in seconds (default: 10)
-FORGE_HTTP_KEEP_ALIVE_WHILE_IDLE=true      # Keep-alive while idle (default: true)
-FORGE_HTTP_ACCEPT_INVALID_CERTS=false      # Accept invalid certificates (default: false) - USE WITH CAUTION
-FORGE_HTTP_ROOT_CERT_PATHS=/path/to/cert1.pem,/path/to/cert2.crt  # Paths to root certificate files (PEM, CRT, CER format), multiple paths separated by commas
+FORGE_HTTP__CONNECT_TIMEOUT_SECS=30        # Connection timeout in seconds (default: 30)
+FORGE_HTTP__READ_TIMEOUT_SECS=900          # Read timeout in seconds (default: 900)
+FORGE_HTTP__POOL_IDLE_TIMEOUT_SECS=90      # Pool idle timeout in seconds (default: 90)
+FORGE_HTTP__POOL_MAX_IDLE_PER_HOST=5       # Max idle connections per host (default: 5)
+FORGE_HTTP__MAX_REDIRECTS=10               # Maximum redirects to follow (default: 10)
+FORGE_HTTP__HICKORY=false                  # Use the Hickory DNS resolver (default: false)
+FORGE_HTTP__TLS_BACKEND=default            # TLS backend: "default" or "rustls" (default: "default")
+FORGE_HTTP__ADAPTIVE_WINDOW=true           # HTTP/2 adaptive window (default: true)
+FORGE_HTTP__KEEP_ALIVE_INTERVAL_SECS=60    # Keep-alive interval in seconds (default: 60)
+FORGE_HTTP__KEEP_ALIVE_TIMEOUT_SECS=10     # Keep-alive timeout in seconds (default: 10)
+FORGE_HTTP__KEEP_ALIVE_WHILE_IDLE=true     # Keep-alive while idle (default: true)
+FORGE_HTTP__ACCEPT_INVALID_CERTS=false     # Accept invalid certificates (default: false) - USE WITH CAUTION
+FORGE_HTTP__ROOT_CERT_PATHS=/path/to/cert1.pem,/path/to/cert2.crt  # Extra root certificates (PEM, CRT, CER), comma-separated
 ```
 
-> **⚠️ Security Warning**: Setting `FORGE_HTTP_ACCEPT_INVALID_CERTS=true` disables SSL/TLS certificate verification, which can expose you to man-in-the-middle attacks. Only use this in development environments or when you fully trust the network and endpoints.
+The minimum and maximum TLS versions can only be set in `.forge.toml` for now, because an environment variable value such as `1.2` is read as a number and rejected:
+
+```toml
+# ~/.forge/.forge.toml
+[http]
+min_tls_version = "1.2"   # "1.0", "1.1", "1.2" or "1.3"
+max_tls_version = "1.3"
+```
+
+> **⚠️ Security Warning**: Setting `FORGE_HTTP__ACCEPT_INVALID_CERTS=true` disables SSL/TLS certificate verification, which can expose you to man-in-the-middle attacks. Only use this in development environments or when you fully trust the network and endpoints.
 
 </details>
 
 <details>
-<summary><strong>API Configuration</strong></summary>
+<summary><strong>Services Configuration</strong></summary>
 
-Override default API endpoints and provider/model settings:
+Override the Forge services endpoint, which handles semantic search indexing and account information:
 
 ```bash
 # .env
-FORGE_API_URL=https://api.forgecode.dev  # Custom Forge API URL (default: https://api.forgecode.dev)
-FORGE_WORKSPACE_SERVER_URL=http://localhost:8080  # URL for the indexing server (default: https://api.forgecode.dev/)
+FORGE_SERVICES_URL=http://localhost:8080/  # Forge services URL (default: https://api.forgecode.dev/)
 ```
 
 </details>
@@ -877,14 +1067,14 @@ FORGE_WORKSPACE_SERVER_URL=http://localhost:8080  # URL for the indexing server 
 <details>
 <summary><strong>Tool Configuration</strong></summary>
 
-Configuring the tool calls settings:
+Configure tool calls:
 
 ```bash
 # .env
-FORGE_TOOL_TIMEOUT=300         # Maximum execution time in seconds for a tool before it is terminated to prevent hanging the session. (default: 300)
-FORGE_MAX_IMAGE_SIZE=10485760  # Maximum image file size in bytes for read_image operations (default: 10485760 - 10 MB)
-FORGE_DUMP_AUTO_OPEN=false     # Automatically open dump files in browser (default: false)
-FORGE_DEBUG_REQUESTS=/path/to/debug/requests.json  # Write debug HTTP request files to specified path (supports absolute and relative paths)
+FORGE_TOOL_TIMEOUT_SECS=300          # Maximum time in seconds a tool may run before it is cancelled (default: 300)
+FORGE_MAX_IMAGE_SIZE_BYTES=262144    # Largest image or PDF in bytes the read tool accepts (default: 262144 - 256 KB)
+FORGE_AUTO_OPEN_DUMP=false           # Open HTML dump files in the browser after creating them (default: false)
+FORGE_DEBUG_REQUESTS=/path/to/debug  # Write debug HTTP request files to this path (default: off)
 ```
 
 </details>
@@ -899,7 +1089,7 @@ Configure the ZSH plugin behavior:
 FORGE_BIN=forge                    # Command to use for forge operations (default: "forge")
 ```
 
-The `FORGE_BIN` environment variable allows you to customize the command used by the ZSH plugin when transforming `:` prefixed commands. If not set, it defaults to `"forge"`.
+The `FORGE_BIN` environment variable allows you to customize the command used by the ZSH plugin when transforming `:` prefixed commands. If not set, it defaults to `"forge"`. The [shell plugin README](shell-plugin/README.md) lists the plugin's other variables.
 
 </details>
 
@@ -910,10 +1100,10 @@ Configure display options for the Forge UI and ZSH theme:
 
 ```bash
 # .env
-FORGE_CURRENCY_SYMBOL="$"         # Currency symbol for cost display in ZSH theme (default: "$")
+FORGE_CURRENCY_SYMBOL="$"           # Currency symbol for cost display in ZSH theme (default: "$")
 FORGE_CURRENCY_CONVERSION_RATE=1.0  # Conversion rate for currency display (default: 1.0)
-NERD_FONT=1                       # Enable Nerd Font icons in ZSH theme (default: auto-detected, set to "1" or "true" to enable, "0" or "false" to disable)
-USE_NERD_FONT=1                   # Alternative variable for enabling Nerd Font icons (same behavior as NERD_FONT)
+NERD_FONT=1                         # Enable Nerd Font icons in ZSH theme (default: auto-detected, set to "1" or "true" to enable, "0" or "false" to disable)
+USE_NERD_FONT=1                     # Alternative variable for enabling Nerd Font icons (same behavior as NERD_FONT)
 ```
 
 The `FORGE_CURRENCY_SYMBOL` and `FORGE_CURRENCY_CONVERSION_RATE` variables control how costs are displayed in the ZSH theme right prompt. Use these to customize the currency display for your region or preferred currency.
@@ -928,12 +1118,12 @@ System-level environment variables (usually set automatically):
 ```bash
 # .env
 FORGE_CONFIG=/custom/config/dir        # Base directory for all Forge config files (default: ~/.forge)
-FORGE_MAX_SEARCH_RESULT_BYTES=10240   # Maximum bytes for search results (default: 10240 - 10 KB)
-FORGE_HISTORY_FILE=/path/to/history    # Custom path for Forge history file (default: uses system default location)
+FORGE_MAX_SEARCH_RESULT_BYTES=10240    # Maximum bytes for search results (default: 10240 - 10 KB)
+FORGE_CUSTOM_HISTORY_PATH=/path/to/history  # Custom path for the Forge history file (default: system default location)
 FORGE_BANNER="Your custom banner text" # Custom banner text to display on startup (default: Forge ASCII art)
 FORGE_MAX_CONVERSATIONS=100            # Maximum number of conversations to show in list (default: 100)
-FORGE_MAX_LINE_LENGTH=2000             # Maximum characters per line for file read operations (default: 2000)
-FORGE_STDOUT_MAX_LINE_LENGTH=2000      # Maximum characters per line for shell output (default: 2000)
+FORGE_MAX_LINE_CHARS=2000              # Maximum characters per line for file read operations (default: 2000)
+FORGE_MAX_STDOUT_LINE_CHARS=500        # Maximum characters per line for shell output (default: 500)
 SHELL=/bin/zsh                         # Shell to use for command execution (Unix/Linux/macOS)
 COMSPEC=cmd.exe                        # Command processor to use (Windows)
 ```
@@ -947,8 +1137,8 @@ Configure semantic search behavior for code understanding:
 
 ```bash
 # .env
-FORGE_SEM_SEARCH_LIMIT=200            # Maximum number of results to return from initial vector search (default: 200)
-FORGE_SEM_SEARCH_TOP_K=20             # Top-k parameter for relevance filtering during semantic search (default: 20)
+FORGE_MAX_SEM_SEARCH_RESULTS=100      # Maximum number of results from the initial vector search (default: 100)
+FORGE_SEM_SEARCH_TOP_K=10             # Results kept after re-ranking (default: 10)
 ```
 
 </details>
@@ -983,105 +1173,6 @@ FORGE_TRACKER=false                   # Disable tracking enrichment metadata (de
 ```
 
 The `FORGE_TRACKER` variable controls whether tracking enrichment metadata is included in telemetry events.
-
-</details>
-
-The `forge.yaml` file supports several advanced configuration options that let you customize Forge's behavior.
-
-<details>
-<summary><strong>Custom Rules</strong></summary>
-
-Add your own guidelines that all agents should follow when generating responses.
-
-```yaml
-# forge.yaml
-custom_rules: |
-  1. Always add comprehensive error handling to any code you write.
-  2. Include unit tests for all new functions.
-  3. Follow our team's naming convention: camelCase for variables, PascalCase for classes.
-```
-
-</details>
-
-<details>
-<summary><strong>Commands</strong></summary>
-
-Define custom commands as shortcuts for repetitive prompts:
-
-```yaml
-# forge.yaml
-commands:
-  - name: "refactor"
-    description: "Refactor selected code"
-    prompt: "Please refactor this code to improve readability and performance"
-```
-
-</details>
-
-<details>
-<summary><strong>Model</strong></summary>
-
-Specify the default AI model to use for all agents in the workflow.
-
-```yaml
-# forge.yaml
-model: "claude-3.7-sonnet"
-```
-
-</details>
-
-<details>
-<summary><strong>Max Walker Depth</strong></summary>
-
-Control how deeply Forge traverses your project directory structure when gathering context.
-
-```yaml
-# forge.yaml
-max_walker_depth: 3 # Limit directory traversal to 3 levels deep
-```
-
-</details>
-
-<details>
-<summary><strong>Temperature</strong></summary>
-
-Adjust the creativity and randomness in AI responses. Lower values (0.0-0.3) produce more focused, deterministic outputs, while higher values (0.7-2.0) generate more diverse and creative results.
-
-```yaml
-# forge.yaml
-temperature: 0.7 # Balanced creativity and focus
-```
-
-</details>
-<details>
-<summary><strong>Tool Max Failure Limit</strong></summary>
-
-Control how many times a tool can fail before Forge forces completion to prevent infinite retry loops. This helps avoid situations where an agent gets stuck repeatedly trying the same failing operation.
-
-```yaml
-# forge.yaml
-max_tool_failure_per_turn: 3 # Allow up to 3 failures per tool before forcing completion
-```
-
-Set to a higher value if you want more retry attempts, or lower if you want faster failure detection.
-
-</details>
-
-<details>
-<summary><strong>Max Requests Per Turn</strong></summary>
-
-Limit the maximum number of requests an agent can make in a single conversation turn. This prevents runaway conversations and helps control API usage and costs.
-
-```yaml
-# forge.yaml
-max_requests_per_turn: 50 # Allow up to 50 requests per turn
-```
-
-When this limit is reached, Forge will:
-
-- Ask you if you wish to continue
-- If you respond with 'Yes', it will continue the conversation
-- If you respond with 'No', it will end the conversation
 
 </details>
 
@@ -1133,7 +1224,7 @@ Or manually create a `.mcp.json` file with the following structure:
 MCP configurations are read from two locations (project-local takes precedence):
 
 1. **Project-local:** `.mcp.json` in your project directory
-2. **Global:** `~/forge/.mcp.json`
+2. **Global:** `~/.forge/.mcp.json`
 
 ### Example Use Cases
 
@@ -1154,18 +1245,23 @@ MCP tools can be used as part of multi-agent workflows, allowing specialized age
 
 ## Documentation
 
-For comprehensive documentation on all features and capabilities, please visit the [documentation site](https://github.com/tailcallhq/forgecode/tree/main/docs).
+For comprehensive documentation on all features and capabilities, see the [`docs/`](https://github.com/victorxlr/forgecode/tree/main/docs) folder. Configuration keys and their defaults are listed in [`crates/forge_config/.forge.toml`](crates/forge_config/.forge.toml) and described in [`forge.schema.json`](forge.schema.json).
 
 ---
 
 ## Installation
 
 ```bash
-# YOLO
-curl -fsSL https://forgecode.dev/cli | sh
+# This fork, built from source (needs the Rust toolchain in rust-toolchain.toml)
+git clone https://github.com/victorxlr/forgecode
+cd forgecode
+cargo install --path crates/forge_main   # installs the `forge` binary
 
-# Package managers
-nix run github:tailcallhq/forgecode # for latest dev branch
+# This fork with Nix
+nix run github:victorxlr/forgecode
+
+# Upstream release (tailcallhq/forgecode), not this fork
+curl -fsSL https://forgecode.dev/cli | sh
 ```
 
 ---

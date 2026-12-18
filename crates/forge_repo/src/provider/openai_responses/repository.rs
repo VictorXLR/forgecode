@@ -11,13 +11,15 @@ use forge_eventsource_stream::Eventsource;
 use forge_infra::sanitize_headers;
 use futures::StreamExt;
 use reqwest::StatusCode;
-use reqwest::header::{AUTHORIZATION, HeaderMap, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderValue};
 use tracing::info;
 use url::Url;
 
 use crate::provider::FromDomain;
 use crate::provider::retry::into_retry;
-use crate::provider::utils::{create_headers, format_http_context, read_http_error_reason};
+use crate::provider::utils::{
+    create_headers, format_http_context, openai_auth_headers, read_http_error_reason,
+};
 
 const CODEX_RESPONSES_LITE_HEADER: &str = "x-openai-internal-codex-responses-lite";
 
@@ -74,54 +76,7 @@ impl<H: HttpInfra> OpenAIResponsesProvider<H> {
     }
 
     fn get_headers_for_conversation(&self, conversation_id: Option<&str>) -> Vec<(String, String)> {
-        let mut headers = Vec::new();
-        if let Some(api_key) =
-            self.provider
-                .credential
-                .as_ref()
-                .and_then(|c| match &c.auth_details {
-                    forge_domain::AuthDetails::ApiKey(key) => Some(key.as_str()),
-                    forge_domain::AuthDetails::OAuthWithApiKey { api_key, .. } => {
-                        Some(api_key.as_str())
-                    }
-                    forge_domain::AuthDetails::OAuth { tokens, .. } => {
-                        Some(tokens.access_token.as_str())
-                    }
-                    forge_domain::AuthDetails::GoogleAdc(token) => Some(token.as_str()),
-                    forge_domain::AuthDetails::AwsProfile(_) => None,
-                })
-        {
-            headers.push((AUTHORIZATION.to_string(), format!("Bearer {api_key}")));
-        }
-        self.provider
-            .auth_methods
-            .iter()
-            .for_each(|method| match method {
-                forge_domain::AuthMethod::ApiKey => {}
-                forge_domain::AuthMethod::OAuthDevice(oauth_config) => {
-                    if let Some(custom_headers) = &oauth_config.custom_headers {
-                        custom_headers.iter().for_each(|(k, v)| {
-                            headers.push((k.clone(), v.clone()));
-                        });
-                    }
-                }
-                forge_domain::AuthMethod::OAuthCode(oauth_config) => {
-                    if let Some(custom_headers) = &oauth_config.custom_headers {
-                        custom_headers.iter().for_each(|(k, v)| {
-                            headers.push((k.clone(), v.clone()));
-                        });
-                    }
-                }
-                forge_domain::AuthMethod::CodexDevice(oauth_config) => {
-                    if let Some(custom_headers) = &oauth_config.custom_headers {
-                        custom_headers.iter().for_each(|(k, v)| {
-                            headers.push((k.clone(), v.clone()));
-                        });
-                    }
-                }
-                forge_domain::AuthMethod::GoogleAdc => {}
-                forge_domain::AuthMethod::AwsProfile => {}
-            });
+        let mut headers = openai_auth_headers(&self.provider);
 
         // Codex provider requires the ChatGPT-Account-Id header extracted
         // from the JWT at login.

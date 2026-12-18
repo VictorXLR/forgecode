@@ -29,6 +29,15 @@ impl ApplyTunableParameters {
         }
         if let Some(ref reasoning) = self.agent.reasoning {
             ctx = ctx.reasoning(reasoning.clone());
+        } else if !self
+            .agent
+            .provider
+            .supports_persistent_reasoning(&self.agent.model)
+            && ctx.reasoning.as_ref().and_then(|r| r.effort.as_ref())
+                == Some(&forge_domain::Effort::Persistent)
+        {
+            // A resumed conversation may still carry the previous model's mode.
+            ctx.reasoning = None;
         }
         if let Some(ref provider_routing) = self.agent.provider_routing {
             ctx = ctx.provider_routing(provider_routing.clone());
@@ -53,6 +62,22 @@ mod tests {
 
     #[derive(schemars::JsonSchema)]
     struct TestToolInput;
+
+    #[test]
+    fn switching_models_clears_saved_persistent_effort() {
+        let agent = Agent::new(
+            AgentId::new("child"),
+            ProviderId::ANTHROPIC,
+            ModelId::new("claude"),
+        );
+        let fixture =
+            Conversation::generate()
+                .context(Context::default().reasoning(
+                    ReasoningConfig::default().effort(forge_domain::Effort::Persistent),
+                ));
+        let actual = ApplyTunableParameters::new(agent, vec![]).apply(fixture);
+        assert_eq!(actual.context.unwrap().reasoning, None);
+    }
 
     #[test]
     fn test_apply_sets_parameters() {

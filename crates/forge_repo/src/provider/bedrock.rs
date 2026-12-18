@@ -657,7 +657,7 @@ impl FromDomain<forge_domain::Context>
 
                 if let Some(effort) = reasoning_config.effort.as_ref() {
                     let effort_str = match effort {
-                        forge_domain::Effort::None => None,
+                        forge_domain::Effort::None | forge_domain::Effort::Persistent => None,
                         forge_domain::Effort::Minimal | forge_domain::Effort::Low => Some("low"),
                         forge_domain::Effort::Medium => Some("medium"),
                         forge_domain::Effort::High => Some("high"),
@@ -1866,6 +1866,7 @@ mod tests {
             provider_routing: None,
             service_tier: None,
             stream: None,
+            compact_threshold: None,
             response_format: None,
         };
 
@@ -1898,6 +1899,7 @@ mod tests {
             provider_routing: None,
             service_tier: None,
             stream: None,
+            compact_threshold: None,
             response_format: None,
         };
 
@@ -1931,6 +1933,7 @@ mod tests {
             provider_routing: None,
             service_tier: None,
             stream: None,
+            compact_threshold: None,
             response_format: None,
         };
 
@@ -1967,6 +1970,7 @@ mod tests {
             provider_routing: None,
             service_tier: None,
             stream: None,
+            compact_threshold: None,
             response_format: None,
         };
 
@@ -2003,6 +2007,7 @@ mod tests {
             provider_routing: None,
             service_tier: None,
             stream: None,
+            compact_threshold: None,
             response_format: None,
         };
 
@@ -2061,6 +2066,7 @@ mod tests {
             provider_routing: None,
             service_tier: None,
             stream: None,
+            compact_threshold: None,
             response_format: None,
         };
 
@@ -2106,6 +2112,7 @@ mod tests {
             provider_routing: None,
             service_tier: None,
             stream: None,
+            compact_threshold: None,
             response_format: None,
         };
 
@@ -2143,6 +2150,7 @@ mod tests {
             provider_routing: None,
             service_tier: None,
             stream: None,
+            compact_threshold: None,
             response_format: None,
         };
 

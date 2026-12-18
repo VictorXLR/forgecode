@@ -118,7 +118,9 @@ impl FromDomain<ReasoningConfig> for oai::Reasoning {
                 Effort::Low => oai::ReasoningEffort::Low,
                 Effort::Medium => oai::ReasoningEffort::Medium,
                 Effort::High => oai::ReasoningEffort::High,
-                // XHigh and Max both map to the highest available OAI level.
+                // The pinned SDK stops at xhigh. The wire adapter restores
+                // max for compatible OpenAI models.
+                Effort::Persistent => return builder.build().map_err(Into::into),
                 Effort::XHigh | Effort::Max => oai::ReasoningEffort::Xhigh,
             };
             builder.effort(oai_effort);
@@ -203,12 +205,35 @@ fn codex_tool_parameters(schema: &schemars::Schema) -> anyhow::Result<(serde_jso
 /// - max_tokens, temperature, top_p
 impl FromDomain<ChatContext> for oai::CreateResponse {
     fn from_domain(context: ChatContext) -> anyhow::Result<Self> {
+        Replay::default().build_request(context)
+    }
+}
+
+// The SDK has no timing item variants. Keep their exact positions relative
+// to typed user messages and function outputs until final serialization.
+#[derive(Default)]
+struct Replay(Vec<(usize, Vec<serde_json::Value>)>);
+
+impl Replay {
+    fn build_request(&mut self, context: ChatContext) -> anyhow::Result<oai::CreateResponse> {
+        let persistent =
+            context.reasoning.as_ref().and_then(|r| r.effort.as_ref()) == Some(&Effort::Persistent);
         let prompt_cache_key = context.conversation_id.as_ref().map(ToString::to_string);
 
         let mut instructions: Option<String> = None;
         let mut items: Vec<oai::InputItem> = Vec::new();
 
-        for entry in context.messages {
+        // Stateless replay can discard the prefix covered by the latest
+        // encrypted compaction item. Keep the request-level instructions.
+        let checkpoint = persistent
+            .then(|| context.latest_openai_compaction())
+            .flatten();
+        for (index, entry) in context.messages.into_iter().enumerate() {
+            if checkpoint.is_some_and(|start| index < start)
+                && !(instructions.is_none() && entry.has_role(Role::System))
+            {
+                continue;
+            }
             match entry.message {
                 ContextMessage::Text(message) => match message.role {
                     Role::System => {
@@ -232,6 +257,46 @@ impl FromDomain<ChatContext> for oai::CreateResponse {
                         }));
                     }
                     Role::Assistant => {
+                        if let Some(details) = message.reasoning_details {
+                            if persistent
+                                && let Some(raw) = details.iter().find(|d| d.is_openai_output())
+                            {
+                                let data =
+                                    raw.data.as_deref().context("Missing persistent output")?;
+                                let mut output: Vec<serde_json::Value> =
+                                    serde_json::from_str(data)?;
+                                let calls = output
+                                    .iter()
+                                    .filter(|i| i["type"] == "function_call")
+                                    .map(|i| i["call_id"].as_str());
+                                let expected = message
+                                    .tool_calls
+                                    .iter()
+                                    .flatten()
+                                    .map(|call| call.call_id.as_ref().map(|id| id.as_str()));
+                                anyhow::ensure!(
+                                    calls.eq(expected),
+                                    "Persistent tool history has changed"
+                                );
+                                if checkpoint == Some(index)
+                                    && let Some(offset) =
+                                        output.iter().rposition(ReasoningFull::is_compaction_item)
+                                {
+                                    // Tool results follow the entire response.
+                                    // Keep the group intact if pruning would
+                                    // orphan one.
+                                    if !output.iter().take(offset).any(|item| {
+                                        item.get("type").is_some_and(|t| t == "function_call")
+                                    }) {
+                                        output.drain(..offset);
+                                    }
+                                }
+                                self.0.push((items.len(), output));
+                                continue;
+                            }
+                            items.extend(map_reasoning_details_to_input_items(details));
+                        }
+
                         if !message.content.trim().is_empty() {
                             items.push(oai::InputItem::EasyMessage(oai::EasyInputMessage {
                                 r#type: oai::MessageType::Message,
@@ -239,10 +304,6 @@ impl FromDomain<ChatContext> for oai::CreateResponse {
                                 content: oai::EasyInputContent::Text(message.content),
                                 phase: message.phase.map(to_oai_phase),
                             }));
-                        }
-
-                        if let Some(reasoning_details) = message.reasoning_details {
-                            items.extend(map_reasoning_details_to_input_items(reasoning_details));
                         }
 
                         if let Some(tool_calls) = message.tool_calls {
@@ -407,6 +468,113 @@ impl FromDomain<ChatContext> for oai::CreateResponse {
 
         Ok(response)
     }
+}
+
+/// Builds a direct OpenAI request, including fields missing from the pinned
+/// SDK.
+pub(super) fn openai_body(model: &str, context: ChatContext) -> anyhow::Result<Vec<u8>> {
+    use serde_json::json;
+    let effort = context.reasoning.as_ref().and_then(|r| r.effort.clone());
+    let persistent = effort == Some(Effort::Persistent);
+    anyhow::ensure!(
+        !persistent || model == "gpt-6.3-astra",
+        "Persistent reasoning requires gpt-6.3-astra"
+    );
+    let text = match &context.response_format {
+        Some(forge_domain::ResponseFormat::JsonSchema(schema)) => {
+            let name = schema.as_value()["title"]
+                .as_str()
+                .filter(|s| {
+                    !s.is_empty()
+                        && s.len() <= 64
+                        && s.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                })
+                .unwrap_or("response")
+                .to_owned();
+            let (schema, strict) = codex_tool_parameters(schema)?;
+            Some(oai::ResponseTextParam {
+                format: oai::TextResponseFormatConfiguration::JsonSchema(
+                    oai::ResponseFormatJsonSchema {
+                        name,
+                        description: None,
+                        schema,
+                        strict: Some(strict),
+                    },
+                ),
+                verbosity: None,
+            })
+        }
+        _ => None,
+    };
+    // The API enforces a minimum threshold of 1,000 tokens.
+    let threshold = context.compact_threshold.unwrap_or(100_000).max(1_000);
+    let mut replay = Replay::default();
+    let mut request = replay.build_request(context)?;
+    request.model = Some(model.to_owned());
+    request.text = text;
+    request.store = Some(false);
+    request.include = Some(vec![oai::IncludeEnum::ReasoningEncryptedContent]);
+    if model.starts_with("gpt-6") {
+        request.temperature = None;
+        if let Some(reasoning) = &mut request.reasoning {
+            match effort {
+                Some(Effort::Minimal) => reasoning.effort = Some(oai::ReasoningEffort::Low),
+                Some(Effort::None)
+                    if model.contains("astra") || model.starts_with("gpt-6.2-sol") =>
+                {
+                    anyhow::bail!("{model} requires at least low reasoning effort");
+                }
+                _ => {}
+            }
+        }
+    }
+    let native_max = model.starts_with("gpt-6") && effort == Some(Effort::Max);
+    if !persistent && !native_max {
+        return Ok(serde_json::to_vec(&request)?);
+    }
+    let mut body = serde_json::to_value(request)?;
+    let object = body.as_object_mut().context("Expected request object")?;
+    if persistent {
+        object.insert(
+            "context_management".to_string(),
+            json!([{"type":"compaction","compact_threshold":threshold}]),
+        );
+        object.insert(
+            "reasoning".to_string(),
+            json!({"experimental":{"persistent":{"deadline":"24h"}}}),
+        );
+        let tools = object.entry("tools").or_insert(serde_json::Value::Null);
+        if tools.is_null() {
+            *tools = json!([]);
+        }
+        tools
+            .as_array_mut()
+            .context("Expected tools array")?
+            .push(json!({"type":"clock"}));
+        let input = object
+            .get_mut("input")
+            .and_then(serde_json::Value::as_array_mut)
+            .context("Expected input array")?;
+        let mut typed = std::mem::take(input).into_iter();
+        let mut previous = 0;
+        for (index, output) in replay.0 {
+            input.extend(typed.by_ref().take(index - previous));
+            input.extend(output);
+            previous = index;
+        }
+        input.extend(typed);
+    } else {
+        let reasoning = object.entry("reasoning").or_insert(serde_json::Value::Null);
+        if reasoning.is_null() {
+            *reasoning = json!({});
+        }
+        reasoning
+            .as_object_mut()
+            .context("Expected reasoning object")?
+            .insert("effort".to_string(), json!("max"));
+    }
+    Ok(serde_json::to_vec(&body)?)
 }
 
 #[cfg(test)]
@@ -1754,5 +1922,102 @@ mod tests {
         assert_eq!(msg.phase, None);
 
         Ok(())
+    }
+
+    #[test]
+    fn openai_structured_output_normalizes_schema() {
+        let schema = schemars::Schema::try_from(json!({
+            "title": "title", "type": "object", "properties": {"title":{"type":"string"}}
+        }))
+        .unwrap();
+        let fixture = ChatContext::default()
+            .response_format(forge_domain::ResponseFormat::JsonSchema(Box::new(schema)));
+        let bytes = super::openai_body("gpt-6.3-astra", fixture).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let format = &actual["text"]["format"];
+        assert_eq!(format["type"], "json_schema");
+        assert_eq!(format["name"], "title");
+        assert_eq!(format["strict"], true);
+        assert_eq!(format["schema"]["required"], json!(["title"]));
+        assert_eq!(format["schema"]["additionalProperties"], false);
+        assert!(actual.get("tools").is_none());
+        assert!(actual.get("context_management").is_none());
+    }
+
+    #[test]
+    fn persistent_request_replays_from_last_checkpoint_in_order() {
+        use forge_domain::{Effort, ReasoningConfig, ReasoningFull};
+        let output = json!([
+            {"type":"compaction","encrypted_content":"old"},
+            {"type":"compaction","encrypted_content":"latest"},
+            {"type":"configuration_update","id":"cfg"},
+            {"type":"reasoning_deadline","deadline":"unchanged","reason":"activated"},
+            {"type":"function_call","name":"read","arguments":"{}","call_id":"call_1"}
+        ]);
+        let fixture = ChatContext::default()
+            .compact_threshold(42000_usize)
+            .reasoning(ReasoningConfig::default().effort(Effort::Persistent))
+            .add_message(ContextMessage::system("Keep instructions"))
+            .add_message(ContextMessage::user("Already compacted", None))
+            .add_message(ContextMessage::assistant(
+                "",
+                None,
+                Some(vec![ReasoningFull {
+                    type_of: Some(ReasoningFull::OPENAI_OUTPUT.into()),
+                    data: Some(output.to_string()),
+                    ..Default::default()
+                }]),
+                Some(vec![fixture_tool_call("read", "call_1", "{}")]),
+            ))
+            .add_message(ContextMessage::tool_result(
+                forge_domain::ToolResult::new("read")
+                    .call_id(Some(ToolCallId::new("call_1")))
+                    .success("ok"),
+            ));
+        let bytes = super::openai_body("gpt-6.3-astra", fixture).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            actual["context_management"],
+            json!([{"type":"compaction","compact_threshold":42000}])
+        );
+        assert_eq!(actual["instructions"], "Keep instructions");
+        let input = actual["input"].as_array().unwrap();
+        assert_eq!(input.len(), 5);
+        assert_eq!(&input[..4], &output.as_array().unwrap()[1..]);
+        assert_eq!(input[4]["type"], "function_call_output");
+        assert_eq!(input[4]["call_id"], "call_1");
+    }
+
+    #[test]
+    fn persistent_compaction_respects_api_minimum() {
+        use forge_domain::{Effort, ReasoningConfig};
+        let fixture = ChatContext::default()
+            .compact_threshold(50_usize)
+            .reasoning(ReasoningConfig::default().effort(Effort::Persistent));
+        let bytes = super::openai_body("gpt-6.3-astra", fixture).unwrap();
+        let actual: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(actual["context_management"][0]["compact_threshold"], 1000);
+    }
+
+    #[test]
+    fn persistent_mode_is_scoped_to_astra() {
+        use forge_domain::{Effort, ReasoningConfig};
+        let fixture =
+            ChatContext::default().reasoning(ReasoningConfig::default().effort(Effort::Persistent));
+        let actual = super::openai_body("gpt-6.2-sol", fixture);
+        assert!(actual.is_err());
+    }
+
+    #[test]
+    fn native_max_and_legacy_fallback() {
+        use forge_domain::{Effort, ReasoningConfig};
+        let fixture =
+            ChatContext::default().reasoning(ReasoningConfig::default().effort(Effort::Max));
+        let actual = ["gpt-6.3-astra", "gpt-5.2"].map(|model| {
+            let bytes = super::openai_body(model, fixture.clone()).unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            body["reasoning"]["effort"].clone()
+        });
+        assert_eq!(actual, [json!("max"), json!("xhigh")]);
     }
 }

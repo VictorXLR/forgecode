@@ -156,7 +156,7 @@ impl AgentExt for Agent {
         // global disable that must override any per-agent setting.
         if let Some(ref config_reasoning) = config.reasoning {
             use forge_config::Effort as ConfigEffort;
-            let config_as_domain = ReasoningConfig {
+            let mut config_as_domain = ReasoningConfig {
                 effort: config_reasoning.effort.as_ref().map(|e| match e {
                     ConfigEffort::None => Effort::None,
                     ConfigEffort::Minimal => Effort::Minimal,
@@ -165,11 +165,19 @@ impl AgentExt for Agent {
                     ConfigEffort::High => Effort::High,
                     ConfigEffort::XHigh => Effort::XHigh,
                     ConfigEffort::Max => Effort::Max,
+                    ConfigEffort::Persistent => Effort::Persistent,
                 }),
                 max_tokens: config_reasoning.max_tokens,
                 exclude: config_reasoning.exclude,
                 enabled: config_reasoning.enabled,
             };
+            // Resolve global effort per agent, including task agents that use
+            // a different model from the parent. Preserve other tunables.
+            if config_as_domain.effort == Some(Effort::Persistent)
+                && !agent.provider.supports_persistent_reasoning(&agent.model)
+            {
+                config_as_domain.effort = None;
+            }
             // Start from the agent's own settings and fill unset fields from
             // config.
             let mut merged = agent.reasoning.clone().unwrap_or_default();
@@ -179,7 +187,7 @@ impl AgentExt for Agent {
             if config_reasoning.enabled == Some(false) {
                 merged.enabled = Some(false);
             }
-            agent.reasoning = Some(merged);
+            agent.reasoning = (merged != ReasoningConfig::default()).then_some(merged);
         }
 
         if agent.provider_routing.is_none()
@@ -212,6 +220,34 @@ mod tests {
             ProviderId::ANTHROPIC,
             ModelId::new("claude-3-5-sonnet-20241022"),
         )
+    }
+
+    #[test]
+    fn global_persistent_effort_is_scoped_to_direct_astra() {
+        let config = ForgeConfig::default()
+            .reasoning(ConfigReasoningConfig::default().effort(ConfigEffort::Persistent));
+        let astra = Agent::new(
+            AgentId::new("parent"),
+            ProviderId::OPENAI,
+            ModelId::new("gpt-6.3-astra"),
+        );
+        let child = fixture_agent().reasoning(ReasoningConfig::default().effort(Effort::Low));
+        let actual = [
+            astra.clone(),
+            astra.clone().provider(ProviderId::CODEX),
+            astra.model(ModelId::new("gpt-6.2-sol")),
+            fixture_agent(),
+            child,
+        ]
+        .map(|agent| agent.apply_config(&config).reasoning);
+        let expected = [
+            Some(ReasoningConfig::default().effort(Effort::Persistent)),
+            None,
+            None,
+            None,
+            Some(ReasoningConfig::default().effort(Effort::Low)),
+        ];
+        assert_eq!(actual, expected);
     }
 
     /// When the agent has no reasoning config, the config's reasoning is

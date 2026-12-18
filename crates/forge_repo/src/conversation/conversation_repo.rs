@@ -174,11 +174,11 @@ impl ConversationRepository for ConversationRepositoryImpl {
             if let Some(since_dt) = since {
                 let since_naive = since_dt.naive_utc();
                 query = query.filter(
-                    conversations::updated_at.ge(since_naive).or(
-                        conversations::updated_at
+                    conversations::updated_at
+                        .ge(since_naive)
+                        .or(conversations::updated_at
                             .is_null()
-                            .and(conversations::created_at.ge(since_naive)),
-                    ),
+                            .and(conversations::created_at.ge(since_naive))),
                 );
             }
 

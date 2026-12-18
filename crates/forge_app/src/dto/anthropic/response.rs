@@ -189,9 +189,11 @@ impl From<Usage> for forge_domain::Usage {
     fn from(usage: Usage) -> Self {
         // Anthropic token breakdown:
         // - input_tokens: tokens NOT from cache (billed at full price)
-        // - cache_creation_input_tokens: tokens written to cache (billed at full price
+        // - cache_creation_input_tokens: tokens written to cache (billed at
+        //   full price
         //   + write cost)
-        // - cache_read_input_tokens: tokens read from cache (billed at 90% discount)
+        // - cache_read_input_tokens: tokens read from cache (billed at 90%
+        //   discount)
         // Total input = input_tokens + cache_creation_input_tokens +
         // cache_read_input_tokens
 

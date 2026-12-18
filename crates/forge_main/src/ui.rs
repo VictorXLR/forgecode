@@ -42,6 +42,7 @@ use crate::cost_display::{
     select_cost_report,
 };
 use crate::display_constants::{CommandType, headers, markers, status};
+use crate::dynamic::{self, DynamicForm, DynamicSession};
 use crate::editor::ReadLineError;
 use crate::error::UIError;
 use crate::info::Info;
@@ -212,6 +213,11 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
     // Handle creating a new conversation
     async fn on_new(&mut self) -> Result<()> {
         let config = forge_config::ForgeConfig::read().unwrap_or_default();
+        self.on_new_with_config(config).await
+    }
+
+    /// Starts a new conversation whose API is built from `config`.
+    async fn on_new_with_config(&mut self, config: ForgeConfig) -> Result<()> {
         self.config = config.clone();
         self.api = Arc::new((self.new_api)(config));
         self.init_state(false).await?;
@@ -229,6 +235,49 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
         self.display_banner()?;
         self.trace_user();
         self.hydrate_caches();
+        Ok(())
+    }
+
+    /// Handles `:dynamic`: when `dynamic_runtime` is on, opens the window
+    /// where the context and sight of a new conversation are chosen, then
+    /// starts that conversation. When it is off, says how to turn it on.
+    async fn on_dynamic(&mut self) -> Result<()> {
+        let config = forge_config::ForgeConfig::read().unwrap_or_default();
+        if !config.dynamic_runtime {
+            self.writeln_title(TitleFormat::info(
+                ":dynamic is off. Set `dynamic_runtime = true` in your forge config, or FORGE_DYNAMIC_RUNTIME=true, to turn it on.",
+            ))?;
+            return Ok(());
+        }
+
+        let agent = self.api.get_active_agent().await.unwrap_or_default();
+        let agents = self
+            .api
+            .get_agent_infos()
+            .await?
+            .into_iter()
+            .map(|info| info.id)
+            .collect();
+        let form = DynamicForm::new(DynamicSession::new(&config, agent), agents);
+
+        self.spinner.stop(None)?;
+        let chosen = tokio::task::spawn_blocking(move || dynamic::run(form)).await??;
+        let Some(session) = chosen else {
+            self.writeln_title(TitleFormat::info(":dynamic cancelled, nothing changed."))?;
+            return Ok(());
+        };
+
+        self.on_new_with_config(session.apply(config)).await?;
+        self.on_agent_change(session.agent.clone()).await?;
+        self.writeln_title(TitleFormat::info(format!(
+            "New session: compact after {} tokens, ask before tool calls {}, {} lines per read, {} lines per search, {} characters per fetch, {} workspace file types",
+            session.token_threshold,
+            if session.restricted { "on" } else { "off" },
+            session.max_read_lines,
+            session.max_search_lines,
+            session.max_fetch_chars,
+            session.max_extensions,
+        )))?;
         Ok(())
     }
 
@@ -2255,6 +2304,9 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
             }
             AppCommand::New => {
                 self.on_new().await?;
+            }
+            AppCommand::Dynamic => {
+                self.on_dynamic().await?;
             }
             AppCommand::Info => {
                 self.on_info(false, self.state.conversation_id).await?;

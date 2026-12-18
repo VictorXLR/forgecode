@@ -4,7 +4,7 @@ use clap::error::ErrorKind;
 use clap::{Parser, Subcommand};
 use forge_api::{AgentInfo, Model, Template};
 use forge_domain::UserCommand;
-use strum::{EnumProperty, IntoEnumIterator};
+use strum::{EnumProperty as _, IntoEnumIterator};
 use strum_macros::{EnumIter, EnumProperty};
 
 use crate::info::Info;
@@ -105,6 +105,7 @@ impl ForgeCommandManager {
                 | "info"
                 | "usage"
                 | "cost"
+                | "dynamic"
                 | "exit"
                 | "update"
                 | "dump"
@@ -569,6 +570,14 @@ pub enum AppCommand {
     #[strum(props(usage = "Start a new conversation"))]
     New,
 
+    /// Choose the context and sight of a new conversation in a full-screen
+    /// window, then start it. Off unless `dynamic_runtime = true` is set.
+    /// This can be triggered with the '/dynamic' command.
+    #[strum(props(
+        usage = "Choose context and sight for a new conversation (off by default: set dynamic_runtime = true)"
+    ))]
+    Dynamic,
+
     /// A regular text message from the user to be processed by the chat system.
     /// Any input that doesn't start with '/' is treated as a message.
     #[strum(props(usage = "Send a regular message"))]
@@ -750,6 +759,7 @@ impl AppCommand {
         match self {
             AppCommand::Compact => "compact",
             AppCommand::New => "new",
+            AppCommand::Dynamic => "dynamic",
             AppCommand::Message(_) => "message",
             AppCommand::Update => "update",
             AppCommand::Info => "info",
@@ -1775,5 +1785,24 @@ mod tests {
         assert!(ForgeCommandManager::is_reserved_command("cost"));
         let commands = fixture.list();
         assert!(commands.iter().any(|c| c.name == "cost"));
+    }
+
+    #[test]
+    fn test_parse_dynamic() {
+        let fixture = ForgeCommandManager::default();
+        let actual = (
+            fixture.parse(":dynamic").unwrap(),
+            fixture.parse("/dynamic").unwrap(),
+        );
+        let expected = (AppCommand::Dynamic, AppCommand::Dynamic);
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_dynamic_is_reserved_and_registered() {
+        let fixture = ForgeCommandManager::default();
+        assert!(ForgeCommandManager::is_reserved_command("dynamic"));
+        let commands = fixture.list();
+        assert!(commands.iter().any(|c| c.name == "dynamic"));
     }
 }

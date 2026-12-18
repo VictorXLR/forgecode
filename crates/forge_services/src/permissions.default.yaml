@@ -11,3 +11,9 @@ policies:
   - permission: allow
     rule:
       url: "*"
+  - permission: allow
+    rule:
+      mcp: "*"
+  - permission: allow
+    rule:
+      agent: "*"

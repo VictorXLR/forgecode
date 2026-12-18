@@ -4,8 +4,8 @@ use std::sync::{Arc, LazyLock};
 use anyhow::Context;
 use bytes::Bytes;
 use forge_app::domain::{
-    ExecuteRule, Fetch, Permission, PermissionOperation, Policy, PolicyConfig, PolicyEngine,
-    ReadRule, Rule, WriteRule,
+    AgentRule, ExecuteRule, Fetch, McpRule, Permission, PermissionOperation, Policy, PolicyConfig,
+    PolicyEngine, ReadRule, Rule, WriteRule,
 };
 use forge_app::{
     DirectoryReaderInfra, EnvironmentInfra, FileInfoInfra, FileReaderInfra, FileWriterInfra,
@@ -182,7 +182,9 @@ where
                     PermissionOperation::Execute { .. } => {
                         "How would you like to proceed?".to_string()
                     }
-                    PermissionOperation::Fetch { message, .. } => {
+                    PermissionOperation::Fetch { message, .. }
+                    | PermissionOperation::Mcp { message, .. }
+                    | PermissionOperation::Agent { message, .. } => {
                         format!("{message}. How would you like to proceed?")
                     }
                 };
@@ -262,6 +264,16 @@ fn create_policy_for_operation(
                 }),
             }
         }
+        // Remembered MCP and agent approvals cover exactly the tool or agent
+        // that was approved, never a whole server or every agent
+        PermissionOperation::Mcp { tool, cwd: _, message: _ } => Some(Policy::Simple {
+            permission: Permission::Allow,
+            rule: Rule::Mcp(McpRule { mcp: tool.clone(), dir }),
+        }),
+        PermissionOperation::Agent { agent, cwd: _, message: _ } => Some(Policy::Simple {
+            permission: Permission::Allow,
+            rule: Rule::Agent(AgentRule { agent: agent.clone(), dir }),
+        }),
     }
 }
 
@@ -442,5 +454,128 @@ mod tests {
         });
 
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_create_policy_for_mcp_operation_covers_only_that_tool() {
+        let operation = PermissionOperation::mcp_call(
+            &forge_app::domain::ToolName::new("mcp__github__create_issue"),
+            "{}",
+            std::path::PathBuf::from("/test/cwd"),
+        );
+
+        let actual = create_policy_for_operation(&operation, None);
+
+        let expected = Some(Policy::Simple {
+            permission: Permission::Allow,
+            rule: Rule::Mcp(McpRule { mcp: "mcp_github_tool_create_issue".to_string(), dir: None }),
+        });
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_create_policy_for_agent_operation_covers_only_that_agent() {
+        let operation = PermissionOperation::agent_delegation(
+            &forge_app::domain::AgentId::new("sage"),
+            1,
+            std::path::PathBuf::from("/test/cwd"),
+        );
+
+        let actual = create_policy_for_operation(&operation, None);
+
+        let expected = Some(Policy::Simple {
+            permission: Permission::Allow,
+            rule: Rule::Agent(AgentRule { agent: "sage".to_string(), dir: None }),
+        });
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_default_policies_allow_mcp_and_agent_calls() {
+        // The shipped defaults allow everything, so new installs see no
+        // change; a user who restricts them gets MCP and subagent calls
+        // checked like any other tool
+        let policies = DEFAULT_POLICIES.clone();
+        let engine = PolicyEngine::new(&policies);
+        let mcp = PermissionOperation::mcp_call(
+            &forge_app::domain::ToolName::new("mcp_github_tool_create_issue"),
+            "{}",
+            std::path::PathBuf::from("/test/cwd"),
+        );
+        let agent = PermissionOperation::agent_delegation(
+            &forge_app::domain::AgentId::new("sage"),
+            1,
+            std::path::PathBuf::from("/test/cwd"),
+        );
+
+        let actual = (engine.can_perform(&mcp), engine.can_perform(&agent));
+
+        assert_eq!(actual, (Permission::Allow, Permission::Allow));
+    }
+
+    #[test]
+    fn test_policy_file_without_mcp_rules_asks_before_mcp_and_agent_calls() {
+        // A policy file written before MCP and agent rules existed has no rule
+        // for them, so restricted mode asks instead of letting them through
+        let yaml = r#"
+policies:
+  - permission: allow
+    rule:
+      read: "**/*"
+  - permission: allow
+    rule:
+      write: "**/*"
+  - permission: allow
+    rule:
+      command: "*"
+  - permission: allow
+    rule:
+      url: "*"
+"#;
+        let policies: PolicyConfig = serde_yml::from_str(yaml).unwrap();
+        let engine = PolicyEngine::new(&policies);
+        let mcp = PermissionOperation::mcp_call(
+            &forge_app::domain::ToolName::new("mcp_github_tool_create_issue"),
+            "{}",
+            std::path::PathBuf::from("/test/cwd"),
+        );
+        let agent = PermissionOperation::agent_delegation(
+            &forge_app::domain::AgentId::new("sage"),
+            1,
+            std::path::PathBuf::from("/test/cwd"),
+        );
+
+        let actual = (engine.can_perform(&mcp), engine.can_perform(&agent));
+
+        assert_eq!(actual, (Permission::Confirm, Permission::Confirm));
+    }
+
+    #[test]
+    fn test_deny_rule_blocks_one_mcp_server() {
+        let yaml = r#"
+policies:
+  - permission: allow
+    rule:
+      mcp: "*"
+  - permission: deny
+    rule:
+      mcp: "mcp_shell_tool_*"
+"#;
+        let policies: PolicyConfig = serde_yml::from_str(yaml).unwrap();
+        let engine = PolicyEngine::new(&policies);
+        let blocked = PermissionOperation::mcp_call(
+            &forge_app::domain::ToolName::new("mcp__shell__run"),
+            "{}",
+            std::path::PathBuf::from("/test/cwd"),
+        );
+        let allowed = PermissionOperation::mcp_call(
+            &forge_app::domain::ToolName::new("mcp__github__create_issue"),
+            "{}",
+            std::path::PathBuf::from("/test/cwd"),
+        );
+
+        let actual = (engine.can_perform(&blocked), engine.can_perform(&allowed));
+
+        assert_eq!(actual, (Permission::Deny, Permission::Allow));
     }
 }

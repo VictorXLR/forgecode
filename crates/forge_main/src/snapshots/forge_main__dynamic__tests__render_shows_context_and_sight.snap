@@ -1,0 +1,24 @@
+---
+source: crates/forge_main/src/dynamic.rs
+expression: actual
+---
+"┌ forge :dynamic  new session ─────────────────────────────────────────────────┐"
+"│ Context ─────────────────────────────────────────────────────────────────────│"
+"│> Agent                     forge                                             │"
+"│  Compact after (tokens)    100000                                            │"
+"│                                                                              │"
+"│ Sight ───────────────────────────────────────────────────────────────────────│"
+"│  Ask before tool calls     off                                               │"
+"│  Lines per file read       2000                                              │"
+"│  Lines per search          1000                                              │"
+"│  Characters per web fetch  50000                                             │"
+"│  Workspace file types      15                                                │"
+"│                                                                              │"
+"│The agent the new session runs as.                                            │"
+"│up/down move  left/right/enter change  s start session  esc cancel            │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"│                                                                              │"
+"└──────────────────────────────────────────────────────────────────────────────┘"

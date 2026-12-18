@@ -4,6 +4,7 @@ mod completer;
 mod conversation_selector;
 mod cost_display;
 mod display_constants;
+mod dynamic;
 mod editor;
 mod error;
 mod highlighter;

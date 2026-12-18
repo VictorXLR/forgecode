@@ -39,7 +39,17 @@ impl ToolResult {
         self.output.is_error
     }
 
-    pub fn output(mut self, result: Result<ToolOutput, anyhow::Error>) -> Self {
+    pub fn output(self, result: Result<ToolOutput, anyhow::Error>) -> Self {
+        self.output_with_reflection(result, true)
+    }
+
+    /// Like [`ToolResult::output`], but `reflect` decides whether a failed
+    /// call's error carries the reflection instruction.
+    pub fn output_with_reflection(
+        mut self,
+        result: Result<ToolOutput, anyhow::Error>,
+        reflect: bool,
+    ) -> Self {
         match result {
             Ok(output) => {
                 self.output = output;
@@ -57,12 +67,12 @@ impl ToolResult {
                     i += 1;
                 }
 
-                self.output = ToolOutput::text(
-                    Element::new("tool_call_error")
-                        .append(Element::new("cause").cdata(message.join("\n")))
-                        .append(Element::new("reflection").text(REFLECTION_PROMPT)),
-                )
-                .is_error(true);
+                let mut element = Element::new("tool_call_error")
+                    .append(Element::new("cause").cdata(message.join("\n")));
+                if reflect {
+                    element = element.append(Element::new("reflection").text(REFLECTION_PROMPT));
+                }
+                self.output = ToolOutput::text(element).is_error(true);
             }
         }
         self
@@ -183,5 +193,14 @@ mod tests {
         );
         assert!(failure.is_error());
         insta::assert_snapshot!(failure.output.as_str().unwrap());
+    }
+
+    #[test]
+    fn test_failure_without_reflection_keeps_only_the_cause() {
+        let fixture = ToolResult::new(ToolName::new("test_tool"));
+        let actual = fixture.output_with_reflection(Err(anyhow::anyhow!("boom")), false);
+        let expected = "<tool_call_error>\n<cause><![CDATA[boom]]></cause>\n</tool_call_error>";
+        assert!(actual.is_error());
+        assert_eq!(actual.output.as_str().unwrap(), expected);
     }
 }

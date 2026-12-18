@@ -312,6 +312,22 @@ pub struct ForgeConfig {
     #[serde(default)]
     pub verify_todos: bool,
 
+    /// Appends the "deeply reflect" instruction to every failed tool call's
+    /// error message. Turn off to send the plain error only.
+    #[serde(default)]
+    pub tool_error_reflection: bool,
+
+    /// Appends the retry coaching message (attempts left, next steps) to
+    /// every failed tool call's result. Turn off to keep only the error; the
+    /// `max_tool_failure_per_turn` cap still applies either way.
+    #[serde(default)]
+    pub tool_retry_message: bool,
+
+    /// Enables the doom-loop detector that watches for repeated tool-call
+    /// patterns and adds a reminder to the request.
+    #[serde(default)]
+    pub doom_loop_detection: bool,
+
     /// Switches patch replacement fallback from the legacy fuzzy-search range
     /// lookup to the newer text-patch gRPC API.
     /// Defaults to `false` so patching continues to use the legacy fallback
@@ -344,6 +360,16 @@ pub struct ForgeConfig {
     /// user or assistant turns (e.g. vLLM, NVIDIA NIM).
     #[serde(default)]
     pub merge_system_messages: bool,
+
+    /// Enables the `:dynamic` runtime option.
+    ///
+    /// When set to `true`, the `:dynamic` command opens a full-screen terminal
+    /// window where the context (agent and compaction budget) and sight
+    /// (permission prompts and how much of files, searches, web pages and the
+    /// workspace each tool call shows) of a new session are chosen before it
+    /// starts. Defaults to `false`, which leaves `:dynamic` inert.
+    #[serde(default)]
+    pub dynamic_runtime: bool,
 }
 
 impl ForgeConfig {
@@ -522,5 +548,25 @@ models = "http://example.com/v1/models"
             .unwrap();
 
         assert_eq!(actual.auto_install_vscode_extension, false);
+    }
+
+    #[test]
+    fn test_dynamic_runtime_defaults_to_false() {
+        let actual = ConfigReader::default().read_defaults().build().unwrap();
+
+        assert_eq!(actual.dynamic_runtime, false);
+    }
+
+    #[test]
+    fn test_dynamic_runtime_can_be_enabled() {
+        let toml = "dynamic_runtime = true\n";
+
+        let actual = ConfigReader::default()
+            .read_defaults()
+            .read_toml(toml)
+            .build()
+            .unwrap();
+
+        assert_eq!(actual.dynamic_runtime, true);
     }
 }

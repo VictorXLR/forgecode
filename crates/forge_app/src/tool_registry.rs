@@ -5,8 +5,8 @@ use anyhow::Context;
 use console::style;
 use forge_domain::{
     Agent, AgentId, AgentInput, ChatResponse, ChatResponseContent, Environment, InputModality,
-    Model, SystemContext, TemplateConfig, ToolCallContext, ToolCallFull, ToolCatalog,
-    ToolDefinition, ToolKind, ToolName, ToolOutput, ToolResult,
+    Model, PermissionOperation, SystemContext, TemplateConfig, ToolCallContext, ToolCallFull,
+    ToolCatalog, ToolDefinition, ToolKind, ToolName, ToolOutput, ToolResult,
 };
 use forge_template::Element;
 use futures::future::join_all;
@@ -60,35 +60,25 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
             })?
     }
 
-    /// Check if a tool operation is allowed based on the workflow policies
-    async fn check_tool_permission(
+    /// Runs the policy check for `operation` when restricted mode is on.
+    ///
+    /// Returns `Some(output)` with the denial to hand back to the model when
+    /// the policy (or the user, when asked) refuses the call. Built-in tools,
+    /// MCP tools and subagent delegation all go through here, so restricted
+    /// mode covers every way the model can act.
+    async fn check_policy(
         &self,
-        tool_input: &ToolCatalog,
+        operation: Option<PermissionOperation>,
         context: &ToolCallContext,
-    ) -> anyhow::Result<bool> {
-        let cwd = self.services.get_environment().cwd;
-        let operation = tool_input.to_policy_operation(cwd.clone());
-        if let Some(operation) = operation {
-            let decision = self.services.check_operation_permission(&operation).await?;
-
-            // Send custom policy message to the user when a policy file was
-            // created
-            if let Some(policy_path) = decision.path {
-                use forge_domain::TitleFormat;
-
-                use crate::utils::format_display_path;
-                context
-                    .send_tool_input(
-                        TitleFormat::debug("Permissions Update")
-                            .sub_title(format_display_path(policy_path.as_path(), &cwd)),
-                    )
-                    .await?;
-            }
-            if !decision.allowed {
-                return Ok(true);
-            }
+    ) -> anyhow::Result<Option<ToolOutput>> {
+        let Some(operation) = operation else {
+            return Ok(None);
+        };
+        if !self.services.get_config()?.restricted {
+            return Ok(None);
         }
-        Ok(false)
+        let cwd = self.services.get_environment().cwd;
+        enforce_policy(self.services.as_ref(), &operation, &cwd, context).await
     }
 
     async fn call_inner(
@@ -108,6 +98,14 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
 
             // Special handling for Task tool - delegate to AgentExecutor
             if let ToolCatalog::Task(task_input) = tool_input {
+                let operation = PermissionOperation::agent_delegation(
+                    &AgentId::new(&task_input.agent_id),
+                    task_input.tasks.len(),
+                    self.services.get_environment().cwd,
+                );
+                if let Some(denied) = self.check_policy(Some(operation), context).await? {
+                    return Ok(denied);
+                }
                 let executor = self.agent_executor.clone();
                 let session_id = task_input.session_id.clone();
                 let agent_id = task_input.agent_id.clone();
@@ -139,19 +137,11 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
             }
 
             // Check permissions before executing the tool (only in restricted
-            // mode) This is done BEFORE the timeout to ensure
-            // permissions are never timed out
-            let is_restricted = self.services.get_config()?.restricted;
-            if is_restricted && self.check_tool_permission(&tool_input, context).await? {
-                // Send formatted output message for policy denial
-                context
-                    .send(forge_domain::TitleFormat::error("Permission Denied"))
-                    .await?;
-
-                return Ok(ToolOutput::text(
-                    Element::new("permission_denied")
-                        .cdata("User has denied the permission to execute this tool"),
-                ));
+            // mode). This is done BEFORE the timeout to ensure permissions
+            // are never timed out
+            let operation = tool_input.to_policy_operation(env.cwd.clone());
+            if let Some(denied) = self.check_policy(operation, context).await? {
+                return Ok(denied);
             }
 
             // Validate tool modality support before execution
@@ -170,6 +160,14 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
         } else if self.agent_executor.contains_tool(&input.name).await? {
             // Handle agent delegation tool calls
             let agent_input = AgentInput::try_from(&input)?;
+            let operation = PermissionOperation::agent_delegation(
+                &AgentId::new(input.name.as_str()),
+                agent_input.tasks.len(),
+                self.services.get_environment().cwd,
+            );
+            if let Some(denied) = self.check_policy(Some(operation), context).await? {
+                return Ok(denied);
+            }
             let executor = self.agent_executor.clone();
             let agent_name = input.name.as_str().to_string();
             // NOTE: Agents should not timeout
@@ -187,6 +185,15 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
             .collect::<anyhow::Result<Vec<_>>>()?;
             Ok(ToolOutput::from(outputs.into_iter()))
         } else if self.mcp_executor.contains_tool(&input.name).await? {
+            // Ask before the timeout starts, as for built-in tools
+            let operation = PermissionOperation::mcp_call(
+                &input.name,
+                input.arguments.clone().into_string().as_str(),
+                self.services.get_environment().cwd,
+            );
+            if let Some(denied) = self.check_policy(Some(operation), context).await? {
+                return Ok(denied);
+            }
             let output = self
                 .call_with_timeout(&tool_name, || self.mcp_executor.execute(input, context))
                 .await?;
@@ -222,8 +229,15 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
         let call_id = call.call_id.clone();
         let tool_name = call.name.clone();
         let output = self.call_inner(agent, call, context).await;
+        let reflect = self
+            .services
+            .get_config()
+            .map(|config| config.tool_error_reflection)
+            .unwrap_or(true);
 
-        ToolResult::new(tool_name).call_id(call_id).output(output)
+        ToolResult::new(tool_name)
+            .call_id(call_id)
+            .output_with_reflection(output, reflect)
     }
 
     pub async fn list(&self) -> anyhow::Result<Vec<ToolDefinition>> {
@@ -417,6 +431,148 @@ impl<S> ToolRegistry<S> {
         }
 
         Ok(())
+    }
+}
+
+/// Asks the policy service whether `operation` may run.
+///
+/// Returns `Some(output)` with the message to hand back to the model when the
+/// operation is refused, and `None` when it may go ahead.
+async fn enforce_policy<P: PolicyService>(
+    policy: &P,
+    operation: &PermissionOperation,
+    cwd: &std::path::Path,
+    context: &ToolCallContext,
+) -> anyhow::Result<Option<ToolOutput>> {
+    let decision = policy.check_operation_permission(operation).await?;
+
+    // Tell the user when the check created or updated their policy file
+    if let Some(policy_path) = decision.path {
+        use forge_domain::TitleFormat;
+
+        use crate::utils::format_display_path;
+        context
+            .send_tool_input(
+                TitleFormat::debug("Permissions Update")
+                    .sub_title(format_display_path(policy_path.as_path(), cwd)),
+            )
+            .await?;
+    }
+
+    if decision.allowed {
+        return Ok(None);
+    }
+
+    context
+        .send(forge_domain::TitleFormat::error("Permission Denied"))
+        .await?;
+    Ok(Some(ToolOutput::text(
+        Element::new("permission_denied")
+            .cdata("User has denied the permission to execute this tool"),
+    )))
+}
+
+#[cfg(test)]
+mod policy_tests {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    use forge_domain::{
+        AgentId, Metrics, PermissionOperation, ToolCallContext, ToolName, ToolOutput,
+    };
+    use forge_template::Element;
+    use pretty_assertions::assert_eq;
+
+    use super::enforce_policy;
+    use crate::{PolicyDecision, PolicyService};
+
+    /// Policy service that gives one fixed answer and records what it was
+    /// asked about
+    struct FixedPolicy {
+        allowed: bool,
+        asked: Mutex<Vec<PermissionOperation>>,
+    }
+
+    impl FixedPolicy {
+        fn new(allowed: bool) -> Self {
+            Self { allowed, asked: Mutex::new(Vec::new()) }
+        }
+
+        fn asked(&self) -> Vec<PermissionOperation> {
+            self.asked.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl PolicyService for FixedPolicy {
+        async fn check_operation_permission(
+            &self,
+            operation: &PermissionOperation,
+        ) -> anyhow::Result<PolicyDecision> {
+            self.asked.lock().unwrap().push(operation.clone());
+            Ok(PolicyDecision { allowed: self.allowed, path: None })
+        }
+    }
+
+    fn denied_output() -> ToolOutput {
+        ToolOutput::text(
+            Element::new("permission_denied")
+                .cdata("User has denied the permission to execute this tool"),
+        )
+    }
+
+    fn mcp_operation() -> PermissionOperation {
+        PermissionOperation::mcp_call(
+            &ToolName::new("mcp__github__create_issue"),
+            r#"{"title":"bug"}"#,
+            PathBuf::from("/repo"),
+        )
+    }
+
+    fn agent_operation() -> PermissionOperation {
+        PermissionOperation::agent_delegation(&AgentId::new("sage"), 2, PathBuf::from("/repo"))
+    }
+
+    #[tokio::test]
+    async fn test_enforce_policy_refuses_denied_mcp_call() {
+        let policy = FixedPolicy::new(false);
+        let context = ToolCallContext::new(Metrics::default());
+
+        let actual = enforce_policy(&policy, &mcp_operation(), Path::new("/repo"), &context)
+            .await
+            .unwrap();
+
+        assert_eq!(actual, Some(denied_output()));
+        assert_eq!(policy.asked(), vec![mcp_operation()]);
+    }
+
+    #[tokio::test]
+    async fn test_enforce_policy_refuses_denied_agent_delegation() {
+        let policy = FixedPolicy::new(false);
+        let context = ToolCallContext::new(Metrics::default());
+
+        let actual = enforce_policy(&policy, &agent_operation(), Path::new("/repo"), &context)
+            .await
+            .unwrap();
+
+        assert_eq!(actual, Some(denied_output()));
+        assert_eq!(policy.asked(), vec![agent_operation()]);
+    }
+
+    #[tokio::test]
+    async fn test_enforce_policy_lets_allowed_calls_through() {
+        let policy = FixedPolicy::new(true);
+        let context = ToolCallContext::new(Metrics::default());
+
+        let mcp = enforce_policy(&policy, &mcp_operation(), Path::new("/repo"), &context)
+            .await
+            .unwrap();
+        let agent = enforce_policy(&policy, &agent_operation(), Path::new("/repo"), &context)
+            .await
+            .unwrap();
+
+        assert_eq!((mcp, agent), (None, None));
+        assert_eq!(policy.asked(), vec![mcp_operation(), agent_operation()]);
     }
 }
 

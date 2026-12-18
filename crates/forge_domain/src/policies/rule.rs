@@ -39,6 +39,25 @@ pub struct Fetch {
     pub dir: Option<String>,
 }
 
+/// Rule for MCP tool calls with a pattern matched against the tool's name in
+/// Forge's internal format, `mcp_{server}_tool_{tool}` (for example
+/// `mcp_github_tool_*` covers every tool of the `github` server)
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+pub struct McpRule {
+    pub mcp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+}
+
+/// Rule for delegating tasks to another agent (a subagent) with a pattern
+/// matched against the agent's id
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+pub struct AgentRule {
+    pub agent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<String>,
+}
+
 /// Rules that define what operations are covered by a policy
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
@@ -51,6 +70,10 @@ pub enum Rule {
     Execute(ExecuteRule),
     /// Rule for network fetch operations with a URL pattern
     Fetch(Fetch),
+    /// Rule for MCP tool calls with a tool name pattern
+    Mcp(McpRule),
+    /// Rule for subagent delegation with an agent id pattern
+    Agent(AgentRule),
 }
 
 impl Rule {
@@ -94,9 +117,21 @@ impl Rule {
                 };
                 url_matches && dir_matches
             }
+            (Rule::Mcp(rule), PermissionOperation::Mcp { tool, cwd, message: _ }) => {
+                match_pattern(&rule.mcp, tool) && match_dir(rule.dir.as_deref(), cwd)
+            }
+            (Rule::Agent(rule), PermissionOperation::Agent { agent, cwd, message: _ }) => {
+                match_pattern(&rule.agent, agent) && match_dir(rule.dir.as_deref(), cwd)
+            }
             _ => false,
         }
     }
+}
+
+/// Matches an optional working directory pattern; no pattern matches any
+/// directory
+fn match_dir(pattern: Option<&str>, cwd: &Path) -> bool {
+    pattern.is_none_or(|pattern| match_pattern(pattern, cwd))
 }
 
 /// Helper function to match a glob pattern against a path or string
@@ -150,6 +185,26 @@ impl Display for Fetch {
     }
 }
 
+impl Display for McpRule {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        if let Some(wd) = &self.dir {
+            write!(f, "call MCP tool '{}' in '{}'", self.mcp, wd)
+        } else {
+            write!(f, "call MCP tool '{}'", self.mcp)
+        }
+    }
+}
+
+impl Display for AgentRule {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        if let Some(wd) = &self.dir {
+            write!(f, "delegate to agent '{}' in '{}'", self.agent, wd)
+        } else {
+            write!(f, "delegate to agent '{}'", self.agent)
+        }
+    }
+}
+
 impl Display for Rule {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -157,6 +212,8 @@ impl Display for Rule {
             Rule::Read(rule) => write!(f, "{rule}"),
             Rule::Execute(rule) => write!(f, "{rule}"),
             Rule::Fetch(rule) => write!(f, "{rule}"),
+            Rule::Mcp(rule) => write!(f, "{rule}"),
+            Rule::Agent(rule) => write!(f, "{rule}"),
         }
     }
 }
@@ -324,5 +381,102 @@ mod tests {
         let actual = fixture.matches(&operation);
 
         assert_eq!(actual, true);
+    }
+
+    fn fixture_mcp_operation() -> PermissionOperation {
+        PermissionOperation::Mcp {
+            tool: "mcp_github_tool_create_issue".to_string(),
+            cwd: PathBuf::from("/home/user/project"),
+            message: "Call MCP tool: `mcp_github_tool_create_issue`".to_string(),
+        }
+    }
+
+    fn fixture_agent_operation() -> PermissionOperation {
+        PermissionOperation::Agent {
+            agent: "sage".to_string(),
+            cwd: PathBuf::from("/home/user/project"),
+            message: "Delegate a task to agent: `sage`".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_mcp_rule_matches_server_wildcard() {
+        let fixture = Rule::Mcp(McpRule { mcp: "mcp_github_tool_*".to_string(), dir: None });
+
+        let actual = fixture.matches(&fixture_mcp_operation());
+
+        assert_eq!(actual, true);
+    }
+
+    #[test]
+    fn test_mcp_rule_does_not_match_other_server() {
+        let fixture = Rule::Mcp(McpRule { mcp: "mcp_slack_tool_*".to_string(), dir: None });
+
+        let actual = fixture.matches(&fixture_mcp_operation());
+
+        assert_eq!(actual, false);
+    }
+
+    #[test]
+    fn test_mcp_rule_respects_dir() {
+        let fixture =
+            Rule::Mcp(McpRule { mcp: "*".to_string(), dir: Some("/other/*".to_string()) });
+
+        let actual = fixture.matches(&fixture_mcp_operation());
+
+        assert_eq!(actual, false);
+    }
+
+    #[test]
+    fn test_agent_rule_matches_agent_id() {
+        let fixture = Rule::Agent(AgentRule { agent: "sage".to_string(), dir: None });
+
+        let actual = fixture.matches(&fixture_agent_operation());
+
+        assert_eq!(actual, true);
+    }
+
+    #[test]
+    fn test_agent_rule_does_not_match_mcp_operation() {
+        let fixture = Rule::Agent(AgentRule { agent: "*".to_string(), dir: None });
+
+        let actual = fixture.matches(&fixture_mcp_operation());
+
+        assert_eq!(actual, false);
+    }
+
+    #[test]
+    fn test_file_and_command_rules_do_not_match_mcp_or_agent_operations() {
+        let rules = [
+            Rule::Read(ReadRule { read: "*".to_string(), dir: None }),
+            Rule::Write(WriteRule { write: "*".to_string(), dir: None }),
+            Rule::Execute(ExecuteRule { command: "*".to_string(), dir: None }),
+            Rule::Fetch(Fetch { url: "*".to_string(), dir: None }),
+        ];
+
+        let actual: Vec<bool> = rules
+            .iter()
+            .flat_map(|rule| {
+                [
+                    rule.matches(&fixture_mcp_operation()),
+                    rule.matches(&fixture_agent_operation()),
+                ]
+            })
+            .collect();
+
+        assert_eq!(actual, vec![false; 8]);
+    }
+
+    #[test]
+    fn test_mcp_and_agent_rules_round_trip_through_yaml() {
+        let yaml = "- mcp: mcp_github_tool_*\n- agent: sage\n  dir: /repo/*\n";
+
+        let actual: Vec<Rule> = serde_yml::from_str(yaml).unwrap();
+
+        let expected = vec![
+            Rule::Mcp(McpRule { mcp: "mcp_github_tool_*".to_string(), dir: None }),
+            Rule::Agent(AgentRule { agent: "sage".to_string(), dir: Some("/repo/*".to_string()) }),
+        ];
+        assert_eq!(actual, expected);
     }
 }

@@ -9,6 +9,17 @@ use gray_matter::engine::YAML;
 
 use crate::agent_definition::AgentDefinition;
 
+/// Agents embedded in the binary, as `(name, definition)` pairs.
+const BUILT_IN_AGENTS: [(&str, &str); 4] = [
+    ("forge", include_str!("agents/forge.md")),
+    ("helios", include_str!("agents/helios.md")),
+    ("muse", include_str!("agents/muse.md")),
+    ("sage", include_str!("agents/sage.md")),
+];
+
+/// Agents whose `task` tool follows the `subagents` config flag.
+const SUBAGENT_AWARE_AGENTS: [&str; 2] = ["forge", "helios"];
+
 /// Infrastructure implementation for loading agent definitions from multiple
 /// sources:
 /// 1. Built-in agents (embedded in the application)
@@ -72,16 +83,7 @@ impl<I: FileInfoInfra + EnvironmentInfra<Config = ForgeConfig> + DirectoryReader
 
     async fn init_default(&self) -> anyhow::Result<Vec<AgentDefinition>> {
         let config = self.infra.get_config()?;
-        parse_agent_iter(
-            [
-                ("forge", include_str!("agents/forge.md")),
-                ("muse", include_str!("agents/muse.md")),
-                ("sage", include_str!("agents/sage.md")),
-            ]
-            .into_iter()
-            .map(|(name, content)| (name.to_string(), content.to_string())),
-            &config,
-        )
+        parse_agent_iter(BUILT_IN_AGENTS.into_iter(), &config)
     }
 
     async fn init_agent_dir(&self, dir: &std::path::Path) -> anyhow::Result<Vec<AgentDefinition>> {
@@ -152,7 +154,7 @@ fn apply_subagent_tool_config(
     mut agent: AgentDefinition,
     config: &ForgeConfig,
 ) -> Result<AgentDefinition> {
-    if agent.id.as_str() != "forge" {
+    if !SUBAGENT_AWARE_AGENTS.contains(&agent.id.as_str()) {
         return Ok(agent);
     }
 
@@ -348,5 +350,224 @@ Body keeps {{tool_names.read}} untouched.
             .unwrap()
             .tools
         );
+    }
+
+    fn built_in_agents(config: &ForgeConfig) -> Vec<AgentDefinition> {
+        parse_agent_iter(BUILT_IN_AGENTS.into_iter(), config).unwrap()
+    }
+
+    fn built_in_agent(id: &str, config: &ForgeConfig) -> AgentDefinition {
+        built_in_agents(config)
+            .into_iter()
+            .find(|agent| agent.id.as_str() == id)
+            .unwrap()
+    }
+
+    fn tool_names(agent: &AgentDefinition) -> Vec<String> {
+        agent
+            .tools
+            .clone()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|tool| tool.as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn test_built_in_agents_include_helios() {
+        let config = ForgeConfig { subagents: true, ..Default::default() };
+
+        let mut actual: Vec<String> = built_in_agents(&config)
+            .into_iter()
+            .map(|agent| agent.id.to_string())
+            .collect();
+        actual.sort();
+
+        let expected = vec!["forge", "helios", "muse", "sage"];
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_helios_has_forge_tools_and_larger_budget() {
+        let config = ForgeConfig { subagents: true, ..Default::default() };
+        let forge = built_in_agent("forge", &config);
+
+        let actual = built_in_agent("helios", &config);
+
+        assert_eq!(actual.id, AgentId::new("helios"));
+        assert_eq!(tool_names(&actual), tool_names(&forge));
+        assert_eq!(actual.max_requests_per_turn, Some(1000));
+        assert_eq!(actual.max_tool_failure_per_turn, Some(12));
+        assert_eq!(forge.max_requests_per_turn, None);
+        assert_eq!(forge.max_tool_failure_per_turn, None);
+        assert!(actual.reasoning.unwrap().enabled.unwrap());
+    }
+
+    #[test]
+    fn test_helios_prompt_keeps_working_within_permissions() {
+        let config = ForgeConfig::default();
+
+        let actual = built_in_agent("helios", &config)
+            .system_prompt
+            .unwrap()
+            .template;
+
+        assert!(actual.contains("## Persistence Protocol:"));
+        assert!(actual.contains("**Permissions are final**"));
+        assert!(actual.contains("**No fake green**"));
+        assert!(actual.contains("## Final Report:"));
+    }
+
+    #[test]
+    fn test_helios_task_tool_follows_subagents_config() {
+        let enabled = ForgeConfig { subagents: true, ..Default::default() };
+        let disabled = ForgeConfig { subagents: false, ..Default::default() };
+
+        let actual_enabled = tool_names(&built_in_agent("helios", &enabled));
+        let actual_disabled = tool_names(&built_in_agent("helios", &disabled));
+
+        assert!(actual_enabled.iter().any(|i| i == "task"));
+        assert!(!actual_disabled.iter().any(|i| i == "task"));
+        assert!(actual_disabled.iter().any(|i| i == "shell"));
+    }
+
+    fn render_system_prompt(agent: &AgentDefinition) -> anyhow::Result<String> {
+        let tool_names = tool_names(agent)
+            .into_iter()
+            .filter(|name| name != "mcp_*")
+            .map(|name| (name.clone(), serde_json::Value::String(name)))
+            .collect();
+        let context = forge_domain::SystemContext { tool_names, ..Default::default() };
+        forge_app::TemplateEngine::default()
+            .render_template(agent.system_prompt.clone().unwrap(), &context)
+    }
+
+    #[test]
+    fn test_helios_prompt_renders_with_and_without_subagents() {
+        for subagents in [true, false] {
+            let config = ForgeConfig { subagents, ..Default::default() };
+            let fixture = built_in_agent("helios", &config);
+
+            let actual = render_system_prompt(&fixture).unwrap();
+
+            assert!(actual.contains("You are Helios"));
+            assert!(actual.contains("Break the goal into concrete steps with todo_write"));
+            assert_eq!(actual.contains("Use the task tool"), subagents);
+            assert!(!actual.contains("{{"));
+        }
+    }
+
+    /// Infra with no custom agent directories, so only built-ins load.
+    struct BuiltInOnlyInfra {
+        config: ForgeConfig,
+    }
+
+    impl EnvironmentInfra for BuiltInOnlyInfra {
+        type Config = ForgeConfig;
+
+        fn get_env_var(&self, _key: &str) -> Option<String> {
+            None
+        }
+
+        fn get_env_vars(&self) -> std::collections::BTreeMap<String, String> {
+            Default::default()
+        }
+
+        fn get_environment(&self) -> forge_domain::Environment {
+            use fake::{Fake, Faker};
+            Faker.fake()
+        }
+
+        fn get_config(&self) -> anyhow::Result<ForgeConfig> {
+            Ok(self.config.clone())
+        }
+
+        async fn update_environment(
+            &self,
+            _ops: Vec<forge_domain::ConfigOperation>,
+        ) -> anyhow::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl FileInfoInfra for BuiltInOnlyInfra {
+        async fn is_binary(&self, _path: &std::path::Path) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+
+        async fn is_file(&self, _path: &std::path::Path) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+
+        async fn exists(&self, _path: &std::path::Path) -> anyhow::Result<bool> {
+            Ok(false)
+        }
+
+        async fn file_size(&self, _path: &std::path::Path) -> anyhow::Result<u64> {
+            Ok(0)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl DirectoryReaderInfra for BuiltInOnlyInfra {
+        async fn list_directory_entries(
+            &self,
+            _directory: &std::path::Path,
+        ) -> anyhow::Result<Vec<(std::path::PathBuf, bool)>> {
+            Ok(vec![])
+        }
+
+        async fn read_directory_files(
+            &self,
+            _directory: &std::path::Path,
+            _pattern: Option<&str>,
+        ) -> anyhow::Result<Vec<(std::path::PathBuf, String)>> {
+            Ok(vec![])
+        }
+    }
+
+    fn built_in_repository() -> ForgeAgentRepository<BuiltInOnlyInfra> {
+        let config = ForgeConfig {
+            session: Some(forge_config::ModelConfig::new("anthropic", "claude-test")),
+            ..Default::default()
+        };
+        ForgeAgentRepository::new(std::sync::Arc::new(BuiltInOnlyInfra { config }))
+    }
+
+    #[tokio::test]
+    async fn test_repository_lists_helios_for_selection() {
+        let fixture = built_in_repository();
+
+        let actual = fixture
+            .get_agent_infos()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|info| info.id.as_str() == "helios")
+            .unwrap();
+
+        assert_eq!(
+            actual.title.as_deref(),
+            Some("Work autonomously until the task is verifiably done")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_repository_loads_helios_with_session_model() {
+        let fixture = built_in_repository();
+
+        let actual = fixture
+            .get_agents()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|agent| agent.id.as_str() == "helios")
+            .unwrap();
+
+        assert_eq!(actual.model, ModelId::new("claude-test"));
+        assert_eq!(actual.provider, ProviderId::from("anthropic".to_string()));
+        assert_eq!(actual.max_requests_per_turn, Some(1000));
+        assert_eq!(actual.max_tool_failure_per_turn, Some(12));
     }
 }

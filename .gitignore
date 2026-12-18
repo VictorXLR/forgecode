@@ -46,3 +46,6 @@ jobs/**
 node_modules/
 bench/__pycache__
 .ai/
+
+# Harness search runs (benchmarks/rl)
+benchmarks/rl/runs/

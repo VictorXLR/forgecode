@@ -229,8 +229,15 @@ impl<S: Services + EnvironmentInfra<Config = forge_config::ForgeConfig>> ToolReg
         let call_id = call.call_id.clone();
         let tool_name = call.name.clone();
         let output = self.call_inner(agent, call, context).await;
+        let reflect = self
+            .services
+            .get_config()
+            .map(|config| config.tool_error_reflection)
+            .unwrap_or(true);
 
-        ToolResult::new(tool_name).call_id(call_id).output(output)
+        ToolResult::new(tool_name)
+            .call_id(call_id)
+            .output_with_reflection(output, reflect)
     }
 
     pub async fn list(&self) -> anyhow::Result<Vec<ToolDefinition>> {

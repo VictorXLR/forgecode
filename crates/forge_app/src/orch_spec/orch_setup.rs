@@ -100,6 +100,8 @@ impl TestContext {
 pub struct TestOutput {
     pub conversation_history: Vec<Conversation>,
     pub chat_responses: Vec<anyhow::Result<ChatResponse>>,
+    /// Contexts sent to the model, one per request.
+    pub request_contexts: Vec<forge_domain::Context>,
 }
 
 impl TestOutput {

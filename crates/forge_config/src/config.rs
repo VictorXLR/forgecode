@@ -312,6 +312,22 @@ pub struct ForgeConfig {
     #[serde(default)]
     pub verify_todos: bool,
 
+    /// Appends the "deeply reflect" instruction to every failed tool call's
+    /// error message. Turn off to send the plain error only.
+    #[serde(default)]
+    pub tool_error_reflection: bool,
+
+    /// Appends the retry coaching message (attempts left, next steps) to
+    /// every failed tool call's result. Turn off to keep only the error; the
+    /// `max_tool_failure_per_turn` cap still applies either way.
+    #[serde(default)]
+    pub tool_retry_message: bool,
+
+    /// Enables the doom-loop detector that watches for repeated tool-call
+    /// patterns and adds a reminder to the request.
+    #[serde(default)]
+    pub doom_loop_detection: bool,
+
     /// Switches patch replacement fallback from the legacy fuzzy-search range
     /// lookup to the newer text-patch gRPC API.
     /// Defaults to `false` so patching continues to use the legacy fallback

@@ -35,6 +35,7 @@ permissions:
   pull-requests: write
 jobs:
   update_release_draft:
+    if: github.repository == 'tailcallhq/forgecode'
     name: update_release_draft
     runs-on: ubuntu-latest
     steps:

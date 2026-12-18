@@ -2,6 +2,7 @@ use gh_workflow::generate::Generate;
 use gh_workflow::toolchain::Component;
 use gh_workflow::*;
 
+use crate::conditions::{fork_only, upstream_only};
 use crate::jobs;
 use crate::steps::setup_protoc;
 
@@ -23,11 +24,23 @@ pub fn generate_autofix_workflow() {
         .add_step(
             Step::new("Cargo Clippy String Safety").run(jobs::clippy_string_safety_cmd(false)),
         )
-        .add_step(Step::new("Autofix").uses(
-            "autofix-ci",
-            "action",
-            "7a166d7532b277f34e16238930461bf77f9d7ed8",
-        ));
+        // autofix.ci pushes the fixes above back to the PR, but its app is only
+        // installed upstream. Elsewhere, fail the job if fmt or clippy changed
+        // anything so lint problems still show as a failed check.
+        .add_step(
+            Step::new("Autofix")
+                .uses(
+                    "autofix-ci",
+                    "action",
+                    "7a166d7532b277f34e16238930461bf77f9d7ed8",
+                )
+                .if_condition(upstream_only()),
+        )
+        .add_step(
+            Step::new("Check for lint fixes")
+                .run("git diff --exit-code")
+                .if_condition(fork_only()),
+        );
 
     let events = Event::default()
         .push(Push::default().add_branch("main"))

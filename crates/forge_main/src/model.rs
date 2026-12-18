@@ -1267,6 +1267,28 @@ mod tests {
         }
     }
 
+    #[test]
+    fn test_parse_helios_agent_switch_command() {
+        // Setup
+        let fixture = ForgeCommandManager::default();
+        let agents = vec![
+            forge_domain::AgentInfo::default()
+                .id("helios")
+                .title("Work autonomously until the task is verifiably done".to_string()),
+        ];
+        let result = fixture.register_agent_commands(agents);
+
+        // Execute
+        let actual = fixture.parse("/agent-helios").unwrap();
+
+        // Verify
+        assert_eq!(result.registered_count, 1);
+        match actual {
+            AppCommand::AgentSwitch(agent_id) => assert_eq!(agent_id, "helios"),
+            _ => panic!("Expected AgentSwitch command, got {actual:?}"),
+        }
+    }
+
     fn create_model_fixture(
         id: &str,
         context_length: Option<u64>,

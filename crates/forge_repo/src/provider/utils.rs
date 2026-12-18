@@ -1,5 +1,6 @@
 use anyhow::Context as _;
-use reqwest::header::HeaderMap;
+use forge_domain::{AuthDetails, Provider};
+use reqwest::header::{AUTHORIZATION, HeaderMap};
 use reqwest::{Response, StatusCode, Url};
 
 /// Helper function to format HTTP request/response context for logging and
@@ -51,6 +52,37 @@ pub fn join_url(base_url: &str, path: &str) -> anyhow::Result<Url> {
         .join(path)
         .with_context(|| format!("Failed to append {path} to base URL: {base_url}"))?;
     Ok(url)
+}
+
+/// Builds bearer and OAuth headers shared by both OpenAI adapters.
+pub(super) fn openai_auth_headers(provider: &Provider<Url>) -> Vec<(String, String)> {
+    let mut headers = Vec::new();
+    if let Some(token) =
+        provider
+            .credential
+            .as_ref()
+            .and_then(|credential| match &credential.auth_details {
+                AuthDetails::ApiKey(key)
+                | AuthDetails::OAuthWithApiKey { api_key: key, .. }
+                | AuthDetails::GoogleAdc(key) => Some(key.as_str()),
+                AuthDetails::OAuth { tokens, .. } => Some(tokens.access_token.as_str()),
+                AuthDetails::AwsProfile(_) => None,
+            })
+    {
+        headers.push((AUTHORIZATION.to_string(), format!("Bearer {token}")));
+    }
+    for custom_headers in provider
+        .auth_methods
+        .iter()
+        .filter_map(|method| method.oauth_config()?.custom_headers.as_ref())
+    {
+        headers.extend(
+            custom_headers
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone())),
+        );
+    }
+    headers
 }
 
 /// Creates a HeaderMap from a vector of header key-value pairs

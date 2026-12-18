@@ -81,8 +81,10 @@ pub struct McpStdioServer {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
 
-    /// Timeout in seconds for tool calls to this MCP server
-    /// If not specified, uses the default FORGE_MCP_TIMEOUT or 300 seconds
+    /// Timeout in seconds for each request to this MCP server: starting it,
+    /// listing its tools and each tool call. If not set (or 0), no per-server
+    /// limit applies. The global `tool_timeout_secs` still caps every tool
+    /// call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
 
@@ -103,8 +105,10 @@ pub struct McpHttpServer {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub headers: BTreeMap<String, String>,
 
-    /// Timeout in seconds for HTTP requests to this MCP server
-    /// If not specified, uses the default FORGE_MCP_TIMEOUT or 300 seconds
+    /// Timeout in seconds for each request to this MCP server: connecting,
+    /// listing its tools and each tool call. If not set (or 0), no per-server
+    /// limit applies. The global `tool_timeout_secs` still caps every tool
+    /// call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout: Option<u64>,
 

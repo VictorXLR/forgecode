@@ -19,8 +19,6 @@ use std::io::{self, Stderr};
 use derive_setters::Setters;
 use forge_config::ForgeConfig;
 use forge_domain::AgentId;
-use ratatui::Frame;
-use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::execute;
@@ -31,6 +29,7 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Wrap};
+use ratatui::{Frame, Terminal};
 
 /// The context and sight chosen for a new session.
 #[derive(Debug, Clone, PartialEq, Eq, Setters)]

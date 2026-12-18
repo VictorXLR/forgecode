@@ -4787,8 +4787,7 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                     .update_config(vec![ConfigOperation::SetServiceTier(Some(tier.clone()))])
                     .await?;
                 self.writeln_title(
-                    TitleFormat::action(tier.to_string())
-                        .sub_title("is now the service tier"),
+                    TitleFormat::action(tier.to_string()).sub_title("is now the service tier"),
                 )?;
             }
         }

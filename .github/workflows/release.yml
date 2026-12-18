@@ -25,6 +25,7 @@ permissions:
   pull-requests: write
 jobs:
   build_release:
+    if: github.repository == 'tailcallhq/forgecode'
     name: build-release
     runs-on: ${{ matrix.os }}
     permissions:

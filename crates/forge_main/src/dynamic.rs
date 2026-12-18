@@ -221,7 +221,10 @@ impl DynamicForm {
 
     /// Returns the selected field.
     pub fn field(&self) -> Field {
-        Field::ALL.get(self.selected).copied().unwrap_or(Field::Agent)
+        Field::ALL
+            .get(self.selected)
+            .copied()
+            .unwrap_or(Field::Agent)
     }
 
     /// Returns the displayed value of `field`.

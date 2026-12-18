@@ -701,7 +701,8 @@ pub enum ConfigSetField {
     },
     /// Set the reasoning effort level applied to all agents.
     ReasoningEffort {
-        /// Effort level: none, minimal, low, medium, high, xhigh, max, persistent.
+        /// Effort level: none, minimal, low, medium, high, xhigh, max,
+        /// persistent.
         effort: Effort,
     },
     /// Set the OpenAI service tier applied to all agents.

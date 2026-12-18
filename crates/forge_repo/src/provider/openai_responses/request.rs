@@ -282,12 +282,12 @@ impl Replay {
                                     && let Some(offset) =
                                         output.iter().rposition(ReasoningFull::is_compaction_item)
                                 {
-                                    // Tool results follow the entire response. Keep
-                                    // the group intact if pruning would orphan one.
-                                    if !output[..offset]
-                                        .iter()
-                                        .any(|item| item["type"] == "function_call")
-                                    {
+                                    // Tool results follow the entire response.
+                                    // Keep the group intact if pruning would
+                                    // orphan one.
+                                    if !output.iter().take(offset).any(|item| {
+                                        item.get("type").is_some_and(|t| t == "function_call")
+                                    }) {
                                         output.drain(..offset);
                                     }
                                 }
@@ -470,7 +470,8 @@ impl Replay {
     }
 }
 
-/// Builds a direct OpenAI request, including fields missing from the pinned SDK.
+/// Builds a direct OpenAI request, including fields missing from the pinned
+/// SDK.
 pub(super) fn openai_body(model: &str, context: ChatContext) -> anyhow::Result<Vec<u8>> {
     use serde_json::json;
     let effort = context.reasoning.as_ref().and_then(|r| r.effort.clone());
@@ -533,18 +534,27 @@ pub(super) fn openai_body(model: &str, context: ChatContext) -> anyhow::Result<V
         return Ok(serde_json::to_vec(&request)?);
     }
     let mut body = serde_json::to_value(request)?;
+    let object = body.as_object_mut().context("Expected request object")?;
     if persistent {
-        body["context_management"] = json!([{"type":"compaction","compact_threshold":threshold}]);
-        body["reasoning"] = json!({"experimental":{"persistent":{"deadline":"24h"}}});
-        if body["tools"].is_null() {
-            body["tools"] = json!([]);
+        object.insert(
+            "context_management".to_string(),
+            json!([{"type":"compaction","compact_threshold":threshold}]),
+        );
+        object.insert(
+            "reasoning".to_string(),
+            json!({"experimental":{"persistent":{"deadline":"24h"}}}),
+        );
+        let tools = object.entry("tools").or_insert(serde_json::Value::Null);
+        if tools.is_null() {
+            *tools = json!([]);
         }
-        body["tools"]
+        tools
             .as_array_mut()
             .context("Expected tools array")?
             .push(json!({"type":"clock"}));
-        let input = body["input"]
-            .as_array_mut()
+        let input = object
+            .get_mut("input")
+            .and_then(serde_json::Value::as_array_mut)
             .context("Expected input array")?;
         let mut typed = std::mem::take(input).into_iter();
         let mut previous = 0;
@@ -555,7 +565,14 @@ pub(super) fn openai_body(model: &str, context: ChatContext) -> anyhow::Result<V
         }
         input.extend(typed);
     } else {
-        body["reasoning"]["effort"] = json!("max");
+        let reasoning = object.entry("reasoning").or_insert(serde_json::Value::Null);
+        if reasoning.is_null() {
+            *reasoning = json!({});
+        }
+        reasoning
+            .as_object_mut()
+            .context("Expected reasoning object")?
+            .insert("effort".to_string(), json!("max"));
     }
     Ok(serde_json::to_vec(&body)?)
 }

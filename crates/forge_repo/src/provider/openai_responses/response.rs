@@ -309,8 +309,8 @@ impl CodexStreamState {
 /// Retains only reasoning details that carry `encrypted_content` data.
 ///
 /// During streaming, reasoning text and summary parts are already emitted
-/// via delta events. This filters out text/summary reasoning details (which would
-/// be duplicated) and keeps only the encrypted content entries that are
+/// via delta events. This filters out text/summary reasoning details (which
+/// would be duplicated) and keeps only the encrypted content entries that are
 /// required for stateless multi-turn reasoning replay.
 fn retain_encrypted_reasoning_details(
     details: Option<Vec<forge_domain::Reasoning>>,
@@ -399,7 +399,12 @@ pub(super) fn decode_event(data: &str, persistent: bool) -> Option<anyhow::Resul
             )));
         }
         Event::OutputDone { item } => {
-            if persistent || !matches!(item["type"].as_str(), Some("reasoning" | "message")) {
+            if persistent
+                || !matches!(
+                    item.get("type").and_then(|t| t.as_str()),
+                    Some("reasoning" | "message")
+                )
+            {
                 return None;
             }
             let message = replay_metadata(ChatCompletionMessage::default(), &[item]);
@@ -417,7 +422,8 @@ pub(super) fn decode_event(data: &str, persistent: bool) -> Option<anyhow::Resul
                         "Persistent response missing ordered output"
                     )));
                 }
-                // Preserve even SDK-unknown timing items exactly in output order.
+                // Preserve even SDK-unknown timing items exactly in output
+                // order.
                 message.phase = last_phase(&output);
                 for item in output.iter().filter(|item| item["type"] == "function_call") {
                     let call = match oai::FunctionToolCall::deserialize(item) {
@@ -2153,13 +2159,13 @@ mod tests {
     async fn persistent_tool_round_trip_replays_ordered_output_after_restart() {
         use std::sync::Arc;
 
-        use super::super::request::openai_body;
         use forge_domain::{
             Context, ContextMessage, Conversation, ConversationRepository, Effort, ReasoningConfig,
             ResultStreamExt, ToolResult, WorkspaceHash,
         };
         use serde_json::json;
 
+        use super::super::request::openai_body;
         use crate::conversation::ConversationRepositoryImpl;
         use crate::database::{DatabasePool, PoolConfig};
 

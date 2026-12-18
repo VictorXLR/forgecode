@@ -2575,7 +2575,16 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
         prompt: &str,
         query: Option<String>,
     ) -> anyhow::Result<Option<String>> {
-        let effort_levels = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "persistent"];
+        let effort_levels = [
+            "none",
+            "minimal",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "persistent",
+        ];
         let current_effort = self.api.get_reasoning_effort().await.ok().flatten();
         let current_str = current_effort.as_ref().map(|e| e.to_string());
         let rows = effort_levels

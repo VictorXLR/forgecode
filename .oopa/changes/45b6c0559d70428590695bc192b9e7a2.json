@@ -1,0 +1,10 @@
+{
+  "id": "45b6c0559d70428590695bc192b9e7a2",
+  "time": "2026-12-16T08:23:30Z",
+  "kind": "fixed",
+  "summary": "Fix MCP client: read every tools/list page, honour the per-server timeout, show embedded resources, resource links and audio as text, and stop re-sending tools/call after a dropped connection",
+  "agent": "claude",
+  "details": "Paging follows nextCursor with a repeated-cursor guard and a 1000-page cap. A tool with an unparseable schema is logged with a warning. timeout applies to connecting, each tools/list page and each tool call (rmcp sends notifications/cancelled on timeout). tools/call is retried only before the request reaches the transport; a drop after that is reported as interrupted. Closed cached connections are replaced before sending. Stays on rmcp 1.8.",
+  "verified": "cargo test -p forge_infra (88 pass) -p forge_domain (621 pass); cargo clippy -p forge_infra --tests; cargo check -p forge_services -p forge_app --tests; cargo +nightly fmt on changed files. cargo check --workspace not run: protoc missing for forge_repo build script",
+  "ref": "#9"
+}

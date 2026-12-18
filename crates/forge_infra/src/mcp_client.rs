@@ -1,7 +1,8 @@
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::sync::{Arc, OnceLock, RwLock};
+use std::time::Duration;
 
 use backon::{ExponentialBuilder, Retryable};
 use bstr::ByteSlice;
@@ -10,11 +11,14 @@ use forge_domain::{
     Environment, Image, McpHttpServer, McpServerConfig, ToolDefinition, ToolName, ToolOutput,
 };
 use http::{HeaderName, HeaderValue};
-use rmcp::model::{CallToolRequestParams, ClientInfo, Implementation, InitializeRequestParams};
-use rmcp::service::RunningService;
+use rmcp::model::{
+    CallToolRequest, CallToolRequestParams, ClientInfo, ClientRequest, Implementation,
+    InitializeRequestParams, PaginatedRequestParams, RawContent, ResourceContents, ServerResult,
+};
+use rmcp::service::{PeerRequestOptions, RunningService};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
-use rmcp::{RoleClient, ServiceExt};
+use rmcp::{RoleClient, ServiceError, ServiceExt};
 use schemars::Schema;
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -70,16 +74,25 @@ impl ForgeMcpClient {
         ClientInfo::new(Default::default(), Implementation::new("Forge", VERSION))
     }
 
-    /// Connects to the MCP server. If `force` is true, it will reconnect even
-    /// if already connected.
+    /// Returns the cached connection, or connects to the MCP server if there is
+    /// none or the cached one has closed.
     async fn connect(&self) -> anyhow::Result<Arc<RmcpClient>> {
         if let Some(client) = self.get_client() {
-            Ok(client.clone())
-        } else {
-            let client = self.create_connection().await?;
-            self.set_client(client.clone());
-            Ok(client.clone())
+            if !client.is_closed() {
+                return Ok(client);
+            }
+            // The server went away since the last request; start a new
+            // connection instead of sending into a closed one.
+            self.reset_client();
         }
+        let client = with_timeout(
+            self.request_timeout(),
+            "initialize",
+            self.create_connection(),
+        )
+        .await?;
+        self.set_client(client.clone());
+        Ok(client)
     }
 
     fn get_client(&self) -> Option<Arc<RmcpClient>> {
@@ -436,65 +449,134 @@ impl ForgeMcpClient {
         Ok((code, state))
     }
 
+    /// The per-server `timeout` setting, if one is configured.
+    fn request_timeout(&self) -> Option<Duration> {
+        let secs = match &self.config {
+            McpServerConfig::Stdio(stdio) => stdio.timeout,
+            McpServerConfig::Http(http) => http.timeout,
+        };
+        secs.filter(|secs| *secs > 0).map(Duration::from_secs)
+    }
+
+    /// A short label for the server, used in log messages.
+    fn server_label(&self) -> &str {
+        match &self.config {
+            McpServerConfig::Stdio(stdio) => &stdio.command,
+            McpServerConfig::Http(http) => &http.url,
+        }
+    }
+
+    /// Reads every page of `tools/list`, following `nextCursor` until the
+    /// server stops returning one.
     async fn list(&self) -> anyhow::Result<Vec<ToolDefinition>> {
         let client = self.connect().await?;
-        let tools = client.list_tools(None).await?;
-        Ok(tools
-            .tools
-            .into_iter()
-            .filter_map(|tool| {
-                Some(
-                    ToolDefinition::new(tool.name)
-                        .description(tool.description.unwrap_or_default())
-                        .input_schema(
-                            serde_json::from_value::<Schema>(Value::Object(
-                                tool.input_schema.as_ref().clone(),
-                            ))
-                            .ok()?,
-                        ),
-                )
+        let timeout = self.request_timeout();
+        let mut tools = Vec::new();
+        let mut cursor: Option<String> = None;
+        let mut seen_cursors = HashSet::new();
+
+        for _ in 0..MAX_TOOL_LIST_PAGES {
+            let params = cursor
+                .take()
+                .map(|cursor| PaginatedRequestParams::default().with_cursor(Some(cursor)));
+            let page = with_timeout(timeout, "tools/list", async {
+                Ok(client.list_tools(params).await?)
             })
-            .collect())
+            .await?;
+            tools.extend(page.tools);
+
+            match page.next_cursor {
+                None => return Ok(self.to_tool_definitions(tools)),
+                Some(next) if !seen_cursors.insert(next.clone()) => {
+                    tracing::warn!(
+                        server = self.server_label(),
+                        cursor = %next,
+                        "MCP server repeated a tools/list cursor; using the tools read so far"
+                    );
+                    return Ok(self.to_tool_definitions(tools));
+                }
+                Some(next) => cursor = Some(next),
+            }
+        }
+
+        tracing::warn!(
+            server = self.server_label(),
+            pages = MAX_TOOL_LIST_PAGES,
+            "MCP server returned too many tools/list pages; using the tools read so far"
+        );
+        Ok(self.to_tool_definitions(tools))
+    }
+
+    fn to_tool_definitions(&self, tools: Vec<rmcp::model::Tool>) -> Vec<ToolDefinition> {
+        tools
+            .into_iter()
+            .filter_map(|tool| to_tool_definition(tool, self.server_label()))
+            .collect()
     }
 
     async fn call(&self, tool_name: &ToolName, input: &Value) -> anyhow::Result<ToolOutput> {
-        let client = self.connect().await?;
-        let result = client
-            .call_tool({
-                let mut params = CallToolRequestParams::new(Cow::Owned(tool_name.to_string()));
+        let tool = tool_name.to_string();
+        let timeout = self.request_timeout();
+
+        // Step 1: hand the request to a live connection. If this fails the
+        // request never reached the transport, so reconnecting and trying again
+        // cannot run the tool twice.
+        let handle = self
+            .attempt_with_retry(|| async {
+                let client = self.connect().await?;
+                let mut params = CallToolRequestParams::new(Cow::Owned(tool.clone()));
                 if let Value::Object(args) = input {
                     params = params.with_arguments(args.clone());
                 }
-                params
+                let options = timeout
+                    .map(PeerRequestOptions::with_timeout)
+                    .unwrap_or_else(PeerRequestOptions::no_options);
+                let handle = client
+                    .peer()
+                    .send_request_with_option(
+                        ClientRequest::CallToolRequest(CallToolRequest::new(params)),
+                        options,
+                    )
+                    .await?;
+                Ok(handle)
             })
             .await?;
 
-        let tool_contents: Vec<ToolOutput> = result
-            .content
-            .into_iter()
-            .map(|content| match content.raw {
-                rmcp::model::RawContent::Text(raw_text_content) => {
-                    Ok(ToolOutput::text(raw_text_content.text))
-                }
-                rmcp::model::RawContent::Image(raw_image_content) => Ok(ToolOutput::image(
-                    Image::new_base64(raw_image_content.data, raw_image_content.mime_type.as_str()),
-                )),
-                rmcp::model::RawContent::Resource(_) => {
-                    Err(Error::UnsupportedMcpResponse("Resource").into())
-                }
-                rmcp::model::RawContent::ResourceLink(_) => {
-                    Err(Error::UnsupportedMcpResponse("ResourceLink").into())
-                }
-                rmcp::model::RawContent::Audio(_) => {
-                    Err(Error::UnsupportedMcpResponse("Audio").into())
-                }
-            })
-            .collect::<anyhow::Result<Vec<ToolOutput>>>()?;
+        // Step 2: wait for the reply. From here on the server may already be
+        // running the tool, so a dropped connection is reported, never re-sent.
+        let response = match handle.await_response().await {
+            Ok(response) => response,
+            Err(ServiceError::Timeout { timeout }) => {
+                return Err(
+                    Error::McpTimeout { request: format!("tools/call {tool}"), timeout }.into(),
+                );
+            }
+            Err(err @ (ServiceError::TransportSend(_) | ServiceError::TransportClosed)) => {
+                self.reset_client();
+                return Err(anyhow::Error::new(err).context(Error::McpCallInterrupted { tool }));
+            }
+            Err(err) => return Err(err.into()),
+        };
 
-        Ok(ToolOutput::from(tool_contents.into_iter())
-            .is_error(result.is_error.unwrap_or_default()))
+        let ServerResult::CallToolResult(result) = response else {
+            return Err(Error::UnexpectedMcpResponse("tools/call").into());
+        };
+
+        Ok(
+            ToolOutput::from(result.content.into_iter().map(content_to_output))
+                .is_error(result.is_error.unwrap_or_default()),
+        )
     }
 
+    fn reset_client(&self) {
+        if let Ok(mut guard) = self.client.write() {
+            guard.take();
+        }
+    }
+
+    /// Retries `call` with backoff when the connection is found closed. Only
+    /// safe for requests that can be repeated: `tools/list`, and handing a
+    /// `tools/call` to the transport (which fails before anything is sent).
     async fn attempt_with_retry<T, F>(&self, call: impl Fn() -> F) -> anyhow::Result<T>
     where
         F: Future<Output = anyhow::Result<T>>,
@@ -506,17 +588,17 @@ impl ForgeMcpClient {
         )
         .when(|err| {
             let is_transport = err
-                .downcast_ref::<rmcp::ServiceError>()
+                .downcast_ref::<ServiceError>()
                 .map(|e| {
                     matches!(
                         e,
-                        rmcp::ServiceError::TransportSend(_) | rmcp::ServiceError::TransportClosed
+                        ServiceError::TransportSend(_) | ServiceError::TransportClosed
                     )
                 })
                 .unwrap_or(false);
 
-            if is_transport && let Ok(mut guard) = self.client.write() {
-                guard.take();
+            if is_transport {
+                self.reset_client();
             }
 
             is_transport
@@ -532,9 +614,107 @@ impl McpClientInfra for ForgeMcpClient {
     }
 
     async fn call(&self, tool_name: &ToolName, input: Value) -> anyhow::Result<ToolOutput> {
-        self.attempt_with_retry(|| self.call(tool_name, &input))
-            .await
+        self.call(tool_name, &input).await
     }
+}
+
+/// Upper bound on `tools/list` pages, so a server that keeps returning new
+/// cursors cannot stall tool discovery.
+const MAX_TOOL_LIST_PAGES: usize = 1000;
+
+/// Runs `fut`, failing with [`Error::McpTimeout`] if a timeout is set and
+/// passes first.
+async fn with_timeout<T>(
+    timeout: Option<Duration>,
+    request: &str,
+    fut: impl Future<Output = anyhow::Result<T>>,
+) -> anyhow::Result<T> {
+    match timeout {
+        Some(timeout) => tokio::time::timeout(timeout, fut)
+            .await
+            .map_err(|_| Error::McpTimeout { request: request.to_string(), timeout })?,
+        None => fut.await,
+    }
+}
+
+/// Converts an MCP tool into a [`ToolDefinition`], logging a warning instead
+/// of dropping it silently when its input schema can't be used.
+fn to_tool_definition(tool: rmcp::model::Tool, server: &str) -> Option<ToolDefinition> {
+    match serde_json::from_value::<Schema>(Value::Object(tool.input_schema.as_ref().clone())) {
+        Ok(schema) => Some(
+            ToolDefinition::new(tool.name)
+                .description(tool.description.unwrap_or_default())
+                .input_schema(schema),
+        ),
+        Err(error) => {
+            tracing::warn!(
+                server,
+                tool = %tool.name,
+                %error,
+                "Skipping MCP tool because its input schema could not be parsed"
+            );
+            None
+        }
+    }
+}
+
+/// Converts one content block of a `tools/call` result. Text and images pass
+/// through; content the model can't take directly (embedded resources,
+/// resource links, audio) is described in text instead of failing the call.
+fn content_to_output(content: rmcp::model::Content) -> ToolOutput {
+    match content.raw {
+        RawContent::Text(text) => ToolOutput::text(text.text),
+        RawContent::Image(image) => {
+            ToolOutput::image(Image::new_base64(image.data, image.mime_type.as_str()))
+        }
+        RawContent::Resource(embedded) => match embedded.resource {
+            ResourceContents::TextResourceContents { uri, mime_type, text, .. } => {
+                ToolOutput::text(format!(
+                    "[Resource {uri}{}]\n{text}",
+                    mime_suffix(mime_type.as_deref())
+                ))
+            }
+            ResourceContents::BlobResourceContents { uri, mime_type, blob, .. } => {
+                match mime_type.as_deref() {
+                    Some(mime) if mime.starts_with("image/") => {
+                        ToolOutput::image(Image::new_base64(blob, mime))
+                    }
+                    mime => ToolOutput::text(format!(
+                        "[Binary resource {uri}{}, about {} bytes; its content is not shown]",
+                        mime_suffix(mime),
+                        base64_decoded_len(&blob)
+                    )),
+                }
+            }
+        },
+        RawContent::ResourceLink(link) => {
+            let mut text = format!("[Resource link] {} ({})", link.name, link.uri);
+            if let Some(mime) = &link.mime_type {
+                text.push_str(&format!(", {mime}"));
+            }
+            if let Some(description) = &link.description {
+                text.push_str(&format!(": {description}"));
+            }
+            ToolOutput::text(text)
+        }
+        RawContent::Audio(audio) => ToolOutput::text(format!(
+            "[Audio content ({}), about {} bytes; audio is not supported, so it is not shown]",
+            audio.mime_type,
+            base64_decoded_len(&audio.data)
+        )),
+    }
+}
+
+fn mime_suffix(mime_type: Option<&str>) -> String {
+    mime_type
+        .map(|mime| format!(" ({mime})"))
+        .unwrap_or_default()
+}
+
+/// Approximate size in bytes of base64 data once decoded.
+fn base64_decoded_len(data: &str) -> usize {
+    let len = data.trim_end_matches('=').len();
+    len * 3 / 4
 }
 
 /// Resolves mustache templates in McpHttpServer headers using Handlebars
@@ -833,5 +1013,383 @@ mod tests {
         assert_eq!(resolved.url, "https://test.example.com");
         assert_eq!(resolved.disable, true);
         assert_eq!(resolved.headers.get("Auth"), Some(&"test".to_string()));
+    }
+
+    mod fake_server {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+
+        use rmcp::ServiceExt;
+        use serde_json::{Value, json};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        use super::super::RmcpClient;
+
+        /// What the fake server does when it receives `tools/call`.
+        #[derive(Clone)]
+        pub enum OnCall {
+            Reply(Value),
+            Hang,
+            Disconnect,
+        }
+
+        #[derive(Clone)]
+        pub struct Setup {
+            /// Tools served on each `tools/list` page, in order.
+            pub pages: Vec<Vec<Value>>,
+            /// The last page points back at itself instead of ending.
+            pub repeat_last_cursor: bool,
+            /// Never answer `tools/list`.
+            pub hang_on_list: bool,
+            pub on_call: OnCall,
+        }
+
+        #[derive(Clone, Default)]
+        pub struct Seen {
+            pub calls: Arc<AtomicUsize>,
+            pub list_cursors: Arc<Mutex<Vec<Option<String>>>>,
+            pub methods: Arc<Mutex<Vec<String>>>,
+        }
+
+        impl Seen {
+            pub fn calls(&self) -> usize {
+                self.calls.load(Ordering::SeqCst)
+            }
+        }
+
+        pub fn tool(name: &str) -> Value {
+            json!({
+                "name": name,
+                "description": format!("{name} tool"),
+                "inputSchema": {"type": "object", "properties": {}}
+            })
+        }
+
+        /// Starts a minimal MCP server over an in-memory pipe and returns a
+        /// client connected to it, plus a record of what the server received.
+        pub async fn start(setup: Setup) -> (RmcpClient, Seen, tokio::task::JoinHandle<()>) {
+            let (client_io, server_io) = tokio::io::duplex(1 << 16);
+            let seen = Seen::default();
+            let server_seen = seen.clone();
+            let server = tokio::spawn(async move {
+                let (read, mut write) = tokio::io::split(server_io);
+                let mut lines = BufReader::new(read).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let msg: Value = serde_json::from_str(&line).unwrap();
+                    let method = msg["method"].as_str().unwrap_or_default().to_string();
+                    server_seen.methods.lock().unwrap().push(method.clone());
+                    let Some(id) = msg.get("id").cloned() else {
+                        continue; // notification
+                    };
+                    let result = match method.as_str() {
+                        "initialize" => json!({
+                            "protocolVersion": msg["params"]["protocolVersion"],
+                            "capabilities": {"tools": {}},
+                            "serverInfo": {"name": "fake", "version": "1.0.0"}
+                        }),
+                        "tools/list" if setup.hang_on_list => continue,
+                        "tools/list" => {
+                            let cursor = msg["params"]["cursor"].as_str().map(str::to_string);
+                            server_seen
+                                .list_cursors
+                                .lock()
+                                .unwrap()
+                                .push(cursor.clone());
+                            let index: usize =
+                                cursor.as_deref().map(|c| c.parse().unwrap()).unwrap_or(0);
+                            let last = setup.pages.len() - 1;
+                            let next = if index < last {
+                                Some((index + 1).to_string())
+                            } else if setup.repeat_last_cursor {
+                                Some(index.to_string())
+                            } else {
+                                None
+                            };
+                            json!({"tools": setup.pages[index], "nextCursor": next})
+                        }
+                        "tools/call" => {
+                            server_seen.calls.fetch_add(1, Ordering::SeqCst);
+                            match &setup.on_call {
+                                OnCall::Reply(result) => result.clone(),
+                                OnCall::Hang => continue,
+                                OnCall::Disconnect => return,
+                            }
+                        }
+                        _ => json!({}),
+                    };
+                    let reply = json!({"jsonrpc": "2.0", "id": id, "result": result});
+                    let mut bytes = serde_json::to_vec(&reply).unwrap();
+                    bytes.push(b'\n');
+                    if write.write_all(&bytes).await.is_err() {
+                        return;
+                    }
+                }
+            });
+
+            let client = rmcp::model::ClientInfo::default()
+                .serve(client_io)
+                .await
+                .expect("client should connect to the fake server");
+            (client, seen, server)
+        }
+    }
+
+    use std::sync::Arc;
+
+    use fake::{Fake, Faker};
+    use fake_server::{OnCall, Setup, tool};
+    use forge_domain::{McpStdioServer, ToolValue};
+    use serde_json::json;
+
+    /// A client whose cached connection is the fake server. Its config points
+    /// at a command that doesn't exist, so any reconnect fails fast.
+    async fn fixture(setup: Setup, timeout: Option<u64>) -> (ForgeMcpClient, fake_server::Seen) {
+        let mut stdio = McpStdioServer::default().command("forge-test-no-such-mcp-server");
+        stdio.timeout = timeout;
+        let client = ForgeMcpClient::new(
+            McpServerConfig::Stdio(stdio),
+            &BTreeMap::new(),
+            Faker.fake(),
+        );
+        let (rmcp_client, seen, _server) = fake_server::start(setup).await;
+        client.set_client(Arc::new(rmcp_client));
+        (client, seen)
+    }
+
+    fn setup(pages: Vec<Vec<Value>>, on_call: OnCall) -> Setup {
+        Setup {
+            pages,
+            repeat_last_cursor: false,
+            hang_on_list: false,
+            on_call,
+        }
+    }
+
+    fn names(tools: &[ToolDefinition]) -> Vec<String> {
+        tools.iter().map(|t| t.name.to_string()).collect()
+    }
+
+    #[tokio::test]
+    async fn test_list_reads_every_page() {
+        let pages = vec![
+            vec![tool("a"), tool("b")],
+            vec![tool("c")],
+            vec![tool("d"), tool("e")],
+        ];
+        let (client, seen) = fixture(setup(pages, OnCall::Hang), None).await;
+
+        let actual = McpClientInfra::list(&client).await.unwrap();
+
+        assert_eq!(names(&actual), vec!["a", "b", "c", "d", "e"]);
+        assert_eq!(
+            *seen.list_cursors.lock().unwrap(),
+            vec![None, Some("1".to_string()), Some("2".to_string())]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_list_stops_when_server_repeats_a_cursor() {
+        let mut fixture_setup = setup(vec![vec![tool("a")], vec![tool("b")]], OnCall::Hang);
+        fixture_setup.repeat_last_cursor = true;
+        let (client, _seen) = fixture(fixture_setup, None).await;
+
+        let actual = tokio::time::timeout(Duration::from_secs(10), McpClientInfra::list(&client))
+            .await
+            .expect("listing should not loop forever")
+            .unwrap();
+
+        assert_eq!(names(&actual), vec!["a", "b"]);
+    }
+
+    #[tokio::test]
+    async fn test_call_uses_server_timeout() {
+        let (client, seen) = fixture(setup(vec![vec![]], OnCall::Hang), Some(1)).await;
+
+        let started = std::time::Instant::now();
+        let error = McpClientInfra::call(&client, &ToolName::new("slow"), json!({}))
+            .await
+            .unwrap_err();
+
+        assert!(started.elapsed() < Duration::from_secs(10));
+        assert!(
+            matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::McpTimeout { timeout, .. }) if *timeout == Duration::from_secs(1)
+            ),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(seen.calls(), 1);
+        // The server is told to stop working on the request.
+        assert!(
+            seen.methods
+                .lock()
+                .unwrap()
+                .contains(&"notifications/cancelled".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn test_list_uses_server_timeout() {
+        let mut fixture_setup = setup(vec![vec![tool("a")]], OnCall::Hang);
+        fixture_setup.hang_on_list = true;
+        let (client, _seen) = fixture(fixture_setup, Some(1)).await;
+
+        let error = tokio::time::timeout(Duration::from_secs(10), McpClientInfra::list(&client))
+            .await
+            .expect("the server timeout should end the request")
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::McpTimeout { .. })
+            ),
+            "unexpected error: {error:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_dropped_connection_during_call_is_not_resent() {
+        let (client, seen) = fixture(setup(vec![vec![]], OnCall::Disconnect), None).await;
+
+        let error = McpClientInfra::call(&client, &ToolName::new("side_effect"), json!({}))
+            .await
+            .unwrap_err();
+
+        assert!(
+            matches!(
+                error.downcast_ref::<Error>(),
+                Some(Error::McpCallInterrupted { tool }) if tool == "side_effect"
+            ),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(seen.calls(), 1);
+        // The dead connection is dropped so the next call reconnects.
+        assert!(client.get_client().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_closed_connection_before_call_reconnects_instead_of_sending() {
+        let (client, seen) = fixture(setup(vec![vec![]], OnCall::Hang), None).await;
+        // Close the connection from the client side, as if the server exited.
+        let cached = client.get_client().unwrap();
+        cached.cancellation_token().cancel();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !cached.is_closed() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+
+        let error = McpClientInfra::call(&client, &ToolName::new("tool"), json!({}))
+            .await
+            .unwrap_err();
+
+        // It tried to start a new server (which doesn't exist) rather than
+        // reporting an interrupted call, and the old server got nothing.
+        assert!(
+            error.downcast_ref::<Error>().is_none(),
+            "unexpected error: {error:?}"
+        );
+        assert_eq!(seen.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn test_call_shows_resources_and_audio_as_text() {
+        let result = json!({
+            "content": [
+                {"type": "text", "text": "hello"},
+                {"type": "resource", "resource": {"uri": "file:///notes.md", "mimeType": "text/markdown", "text": "# Notes"}},
+                {"type": "resource_link", "uri": "file:///big.csv", "name": "big.csv", "mimeType": "text/csv"},
+                {"type": "audio", "data": "AAAA", "mimeType": "audio/wav"}
+            ],
+            "isError": false
+        });
+        let (client, seen) = fixture(setup(vec![vec![]], OnCall::Reply(result)), None).await;
+
+        let actual = McpClientInfra::call(&client, &ToolName::new("mixed"), json!({"x": 1}))
+            .await
+            .unwrap();
+
+        let expected = ToolOutput {
+            is_error: false,
+            values: vec![
+                ToolValue::Text("hello".to_string()),
+                ToolValue::Text("[Resource file:///notes.md (text/markdown)]\n# Notes".to_string()),
+                ToolValue::Text("[Resource link] big.csv (file:///big.csv), text/csv".to_string()),
+                ToolValue::Text(
+                    "[Audio content (audio/wav), about 3 bytes; audio is not supported, so it is not shown]"
+                        .to_string(),
+                ),
+            ],
+        };
+        assert_eq!(actual, expected);
+        assert_eq!(seen.calls(), 1);
+    }
+
+    fn content(value: Value) -> rmcp::model::Content {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn test_blob_resource_with_image_mime_is_an_image() {
+        let actual = content_to_output(content(json!({
+            "type": "resource",
+            "resource": {"uri": "file:///a.png", "mimeType": "image/png", "blob": "iVBORw=="}
+        })));
+        let expected = ToolOutput::image(Image::new_base64("iVBORw==".to_string(), "image/png"));
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_other_blob_resource_is_described() {
+        let actual = content_to_output(content(json!({
+            "type": "resource",
+            "resource": {"uri": "file:///a.bin", "blob": "AAAAAAAA"}
+        })));
+        let expected = ToolOutput::text(
+            "[Binary resource file:///a.bin, about 6 bytes; its content is not shown]",
+        );
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_resource_link_includes_description() {
+        let actual = content_to_output(content(json!({
+            "type": "resource_link",
+            "uri": "https://example.com/r",
+            "name": "report",
+            "description": "Quarterly report"
+        })));
+        let expected =
+            ToolOutput::text("[Resource link] report (https://example.com/r): Quarterly report");
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_request_timeout_reads_server_setting() {
+        let env: Environment = Faker.fake();
+        let with = |timeout| {
+            let mut stdio = McpStdioServer::default().command("x");
+            stdio.timeout = timeout;
+            ForgeMcpClient::new(McpServerConfig::Stdio(stdio), &BTreeMap::new(), env.clone())
+                .request_timeout()
+        };
+        assert_eq!(with(None), None);
+        assert_eq!(with(Some(0)), None);
+        assert_eq!(with(Some(30)), Some(Duration::from_secs(30)));
+
+        let http = McpHttpServer { timeout: Some(5), ..Default::default() };
+        let client = ForgeMcpClient::new(McpServerConfig::Http(http), &BTreeMap::new(), env);
+        assert_eq!(client.request_timeout(), Some(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn test_to_tool_definition_keeps_name_description_and_schema() {
+        let tool: rmcp::model::Tool = serde_json::from_value(tool("search")).unwrap();
+        let actual = to_tool_definition(tool, "server").unwrap();
+        assert_eq!(actual.name.to_string(), "search");
+        assert_eq!(actual.description, "search tool");
     }
 }

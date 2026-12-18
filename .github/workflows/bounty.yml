@@ -38,6 +38,7 @@ permissions:
   pull-requests: write
 jobs:
   sync-all-issues:
+    if: github.repository == 'tailcallhq/forgecode'
     name: Sync all bounty issues
     runs-on: ubuntu-latest
     permissions:
@@ -50,6 +51,7 @@ jobs:
     - name: Sync all bounty labels
       run: npx tsx .github/scripts/bounty/src/sync-all-issues.ts --repo ${{ github.repository }} --token ${{ secrets.GITHUB_TOKEN }} --execute
   sync-pr:
+    if: github.repository == 'tailcallhq/forgecode'
     name: Sync PR bounty labels
     runs-on: ubuntu-latest
     permissions:

@@ -1,12 +1,14 @@
 use gh_workflow::*;
 use indexmap::indexmap;
 
+use crate::conditions::upstream_and;
+
 /// Create a draft release job for GitHub Actions
 pub fn create_draft_release_job(build_job_id: &str) -> Job {
     Job::new("draft_release")
         .name("Draft Release")
         .add_needs(build_job_id)
-        .cond(Expression::new(
+        .cond(upstream_and(
             "github.event_name == 'push' && github.ref == 'refs/heads/main'",
         ))
         // This job only runs on push to main, not needed for release events

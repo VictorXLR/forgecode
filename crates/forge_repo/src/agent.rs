@@ -426,9 +426,9 @@ Body keeps {{tool_names.read}} untouched.
         let actual_enabled = tool_names(&built_in_agent("helios", &enabled));
         let actual_disabled = tool_names(&built_in_agent("helios", &disabled));
 
-        assert!(actual_enabled.contains(&"task".to_string()));
-        assert!(!actual_disabled.contains(&"task".to_string()));
-        assert!(actual_disabled.contains(&"shell".to_string()));
+        assert!(actual_enabled.iter().any(|i| i == "task"));
+        assert!(!actual_disabled.iter().any(|i| i == "task"));
+        assert!(actual_disabled.iter().any(|i| i == "shell"));
     }
 
     fn render_system_prompt(agent: &AgentDefinition) -> anyhow::Result<String> {

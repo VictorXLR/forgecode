@@ -199,7 +199,12 @@ impl VmSandbox {
             cpus: config.cpus,
             memory_mib: config.memory_mib,
         };
-        Self { backend, spec, shell: config.shell.clone(), vm: tokio::sync::Mutex::new(None) }
+        Self {
+            backend,
+            spec,
+            shell: config.shell.clone(),
+            vm: tokio::sync::Mutex::new(None),
+        }
     }
 
     /// The spec the VM boots with.
@@ -264,9 +269,7 @@ impl VmSandbox {
         })
         .await
         .context("Sandbox VM boot task failed")?
-        .with_context(|| {
-            format!("Failed to start the {} sandbox VM", self.spec.image)
-        })?;
+        .with_context(|| format!("Failed to start the {} sandbox VM", self.spec.image))?;
         *slot = Some(vm.clone());
         Ok(vm)
     }
@@ -306,7 +309,9 @@ impl VmSandbox {
 
 impl std::fmt::Debug for VmSandbox {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("VmSandbox").field("spec", &self.spec).finish()
+        f.debug_struct("VmSandbox")
+            .field("spec", &self.spec)
+            .finish()
     }
 }
 
@@ -413,7 +418,10 @@ pub(crate) mod tests {
     impl Vm for FakeVm {
         fn spawn(&self, command: &VmCommand) -> anyhow::Result<VmProcess> {
             self.spawned.lock().unwrap().push(command.clone());
-            Ok(VmProcess { events: Box::new(self.events.clone().into_iter()), kill: Arc::new(|| {}) })
+            Ok(VmProcess {
+                events: Box::new(self.events.clone().into_iter()),
+                kill: Arc::new(|| {}),
+            })
         }
 
         fn delete(&self) -> anyhow::Result<()> {
@@ -465,7 +473,9 @@ pub(crate) mod tests {
 
     #[test]
     fn test_allow_hosts_limit_network_even_when_open() {
-        let config = smolvm_config().network(true).allow_hosts(vec!["crates.io".to_string()]);
+        let config = smolvm_config()
+            .network(true)
+            .allow_hosts(vec!["crates.io".to_string()]);
         let actual = NetworkAccess::from_config(&config);
         let expected = NetworkAccess::AllowHosts(vec!["crates.io".to_string()]);
         assert_eq!(actual, expected);
@@ -473,7 +483,10 @@ pub(crate) mod tests {
 
     #[test]
     fn test_spec_mounts_working_dir_at_same_path() {
-        let config = smolvm_config().image("rust:1-slim").cpus(2u8).memory_mib(1024u32);
+        let config = smolvm_config()
+            .image("rust:1-slim")
+            .cpus(2u8)
+            .memory_mib(1024u32);
         let sandbox = VmSandbox::new(
             Arc::new(FakeBackend::default()),
             &config,
@@ -490,7 +503,11 @@ pub(crate) mod tests {
             memory_mib: Some(1024),
         };
         assert_eq!(actual, expected);
-        assert!(actual.name.starts_with(&format!("forge-{}-", std::process::id())));
+        assert!(
+            actual
+                .name
+                .starts_with(&format!("forge-{}-", std::process::id()))
+        );
     }
 
     #[test]
@@ -511,7 +528,11 @@ pub(crate) mod tests {
             )
             .unwrap();
         let expected = VmCommand {
-            argv: vec!["/bin/sh".to_string(), "-c".to_string(), "cargo test".to_string()],
+            argv: vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "cargo test".to_string(),
+            ],
             workdir: "/home/me/project/crates/core".to_string(),
             env: vec![("A".to_string(), "1".to_string())],
         };
@@ -521,7 +542,10 @@ pub(crate) mod tests {
     #[test]
     fn test_command_relative_working_dir_is_inside_mount() {
         let sandbox = fixture(Arc::new(FakeBackend::default()));
-        let actual = sandbox.command("ls", Path::new("."), vec![]).unwrap().workdir;
+        let actual = sandbox
+            .command("ls", Path::new("."), vec![])
+            .unwrap()
+            .workdir;
         let expected = "/home/me/project".to_string();
         assert_eq!(actual, expected);
     }
@@ -553,15 +577,31 @@ pub(crate) mod tests {
         let printed = Arc::new(Mutex::new(Vec::new()));
 
         let first = sandbox
-            .run("echo", Path::new("/home/me/project"), vec![], SharedBuf(printed.clone()), io::sink())
+            .run(
+                "echo",
+                Path::new("/home/me/project"),
+                vec![],
+                SharedBuf(printed.clone()),
+                io::sink(),
+            )
             .await
             .unwrap();
         let _second = sandbox
-            .run("echo", Path::new("/home/me/project"), vec![], io::sink(), io::sink())
+            .run(
+                "echo",
+                Path::new("/home/me/project"),
+                vec![],
+                io::sink(),
+                io::sink(),
+            )
             .await
             .unwrap();
 
-        let actual = (first, printed.lock().unwrap().clone(), backend.boots.load(Ordering::SeqCst));
+        let actual = (
+            first,
+            printed.lock().unwrap().clone(),
+            backend.boots.load(Ordering::SeqCst),
+        );
         let expected = (
             (Some(3), "hello é\n".as_bytes().to_vec(), b"warn\n".to_vec()),
             "hello é\n".as_bytes().to_vec(),
@@ -583,11 +623,20 @@ pub(crate) mod tests {
         let sandbox = fixture(backend.clone());
 
         let actual = sandbox
-            .run("echo", Path::new("/home/me/project"), vec![], io::sink(), io::sink())
+            .run(
+                "echo",
+                Path::new("/home/me/project"),
+                vec![],
+                io::sink(),
+                io::sink(),
+            )
             .await
             .unwrap_err();
 
-        assert!(format!("{actual:#}").contains("/dev/kvm does not exist"), "{actual:#}");
+        assert!(
+            format!("{actual:#}").contains("/dev/kvm does not exist"),
+            "{actual:#}"
+        );
         assert_eq!(backend.boots.load(Ordering::SeqCst), 0);
     }
 
@@ -600,7 +649,13 @@ pub(crate) mod tests {
         let sandbox = fixture(backend);
 
         let actual = sandbox
-            .run("echo", Path::new("/home/me/project"), vec![], io::sink(), io::sink())
+            .run(
+                "echo",
+                Path::new("/home/me/project"),
+                vec![],
+                io::sink(),
+                io::sink(),
+            )
             .await
             .unwrap_err()
             .to_string();

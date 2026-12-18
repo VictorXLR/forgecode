@@ -55,7 +55,12 @@ fn requested_env(env_vars: Option<Vec<String>>) -> Vec<(String, String)> {
 
 impl ForgeCommandExecutorService {
     pub fn new(env: Environment, output_printer: Arc<StdConsoleWriter>) -> Self {
-        Self { env, output_printer, ready: Arc::new(Mutex::new(())), sandbox: None }
+        Self {
+            env,
+            output_printer,
+            ready: Arc::new(Mutex::new(())),
+            sandbox: None,
+        }
     }
 
     /// Runs agent commands inside `sandbox` from now on.
@@ -609,7 +614,12 @@ mod tests {
                 "uname -a".to_string(),
             );
             assert_eq!(
-                (actual.stdout, actual.stderr, actual.exit_code, actual.command),
+                (
+                    actual.stdout,
+                    actual.stderr,
+                    actual.exit_code,
+                    actual.command
+                ),
                 expected
             );
 
@@ -617,14 +627,21 @@ mod tests {
             assert_eq!(spawned.len(), 1);
             assert_eq!(
                 spawned[0].argv,
-                vec!["/bin/sh".to_string(), "-c".to_string(), "uname -a".to_string()]
+                vec![
+                    "/bin/sh".to_string(),
+                    "-c".to_string(),
+                    "uname -a".to_string()
+                ]
             );
+            assert!(spawned[0].env.contains(&(
+                "FORGE_SANDBOX_TEST_VAR".to_string(),
+                "forwarded".to_string()
+            )));
             assert!(
                 spawned[0]
                     .env
-                    .contains(&("FORGE_SANDBOX_TEST_VAR".to_string(), "forwarded".to_string()))
+                    .contains(&("CLICOLOR_FORCE".to_string(), "1".to_string()))
             );
-            assert!(spawned[0].env.contains(&("CLICOLOR_FORCE".to_string(), "1".to_string())));
         }
 
         #[tokio::test]
@@ -633,7 +650,12 @@ mod tests {
             let fixture = sandboxed(backend.clone());
 
             let actual = fixture
-                .execute_command("echo housekeeping".to_string(), PathBuf::from("."), true, None)
+                .execute_command(
+                    "echo housekeeping".to_string(),
+                    PathBuf::from("."),
+                    true,
+                    None,
+                )
                 .await
                 .unwrap();
 

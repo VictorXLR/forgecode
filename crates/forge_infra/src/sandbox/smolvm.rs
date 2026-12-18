@@ -7,9 +7,7 @@
 
 use std::sync::Arc;
 
-use smolmachines::{
-    ErrorKind, ExecEvent, ExecOptions, Machine, MachineBuilder, Mount,
-};
+use smolmachines::{ErrorKind, ExecEvent, ExecOptions, Machine, MachineBuilder, Mount};
 
 use super::{NetworkAccess, Vm, VmBackend, VmCommand, VmEvent, VmProcess, VmSpec};
 
@@ -38,13 +36,19 @@ fn explain(error: smolmachines::Error) -> anyhow::Error {
     if hint.is_empty() {
         anyhow::anyhow!("smolvm: {error}")
     } else {
-        anyhow::anyhow!("smolvm cannot run on this host: {}\n{hint}", error.message())
+        anyhow::anyhow!(
+            "smolvm cannot run on this host: {}\n{hint}",
+            error.message()
+        )
     }
 }
 
 /// The SDK builder for `spec`.
 pub(crate) fn builder(spec: &VmSpec) -> MachineBuilder {
-    let mount = Mount::new(spec.host_root.to_string_lossy().into_owned(), spec.guest_root.clone());
+    let mount = Mount::new(
+        spec.host_root.to_string_lossy().into_owned(),
+        spec.guest_root.clone(),
+    );
     let mut builder = Machine::builder(spec.name.clone())
         .image(spec.image.clone())
         .mount(mount)
@@ -52,9 +56,11 @@ pub(crate) fn builder(spec: &VmSpec) -> MachineBuilder {
     builder = match &spec.network {
         NetworkAccess::Off => builder.network(false),
         NetworkAccess::Open => builder.network(true),
-        NetworkAccess::AllowHosts(hosts) => hosts
-            .iter()
-            .fold(builder.network(true), |builder, host| builder.allow_host(host.clone())),
+        NetworkAccess::AllowHosts(hosts) => {
+            hosts.iter().fold(builder.network(true), |builder, host| {
+                builder.allow_host(host.clone())
+            })
+        }
     };
     if let Some(cpus) = spec.cpus {
         builder = builder.cpus(cpus);
@@ -86,12 +92,10 @@ struct SmolvmMachine {
 
 impl Vm for SmolvmMachine {
     fn spawn(&self, command: &VmCommand) -> anyhow::Result<VmProcess> {
-        let options = command
-            .env
-            .iter()
-            .fold(ExecOptions::new().workdir(command.workdir.clone()), |options, (k, v)| {
-                options.env(k.clone(), v.clone())
-            });
+        let options = command.env.iter().fold(
+            ExecOptions::new().workdir(command.workdir.clone()),
+            |options, (k, v)| options.env(k.clone(), v.clone()),
+        );
         let stream = self
             .machine
             .exec_stream(command.argv.clone(), options)
@@ -103,7 +107,10 @@ impl Vm for SmolvmMachine {
             ExecEvent::Exit(code) => VmEvent::Exit(code),
             ExecEvent::Error(message) => VmEvent::Error(message),
         });
-        Ok(VmProcess { events: Box::new(events), kill: Arc::new(move || kill.kill()) })
+        Ok(VmProcess {
+            events: Box::new(events),
+            kill: Arc::new(move || kill.kill()),
+        })
     }
 
     fn delete(&self) -> anyhow::Result<()> {
@@ -186,7 +193,8 @@ mod tests {
 
     #[test]
     fn test_kvm_error_explains_the_fix() {
-        let fixture = smolmachines::Error::new(ErrorKind::KvmUnavailable, "/dev/kvm does not exist");
+        let fixture =
+            smolmachines::Error::new(ErrorKind::KvmUnavailable, "/dev/kvm does not exist");
         let actual = explain(fixture).to_string();
         assert!(actual.contains("/dev/kvm does not exist"), "{actual}");
         assert!(actual.contains("sandbox.runtime = \"none\""), "{actual}");

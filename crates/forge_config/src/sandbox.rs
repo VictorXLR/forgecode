@@ -4,9 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// Where the agent's shell commands run.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Dummy,
-)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Dummy)]
 #[serde(rename_all = "snake_case")]
 pub enum SandboxRuntime {
     /// Commands run directly on the host, as before. The default.
@@ -116,7 +114,10 @@ memory_mib = 2048
             .runtime(SandboxRuntime::Smolvm)
             .image("rust:1-slim-bookworm")
             .shell("/bin/bash")
-            .allow_hosts(vec!["crates.io".to_string(), "static.crates.io".to_string()])
+            .allow_hosts(vec![
+                "crates.io".to_string(),
+                "static.crates.io".to_string(),
+            ])
             .cpus(2u8)
             .memory_mib(2048u32);
         assert_eq!(actual, expected);

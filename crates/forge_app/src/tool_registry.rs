@@ -307,21 +307,13 @@ impl<S> ToolRegistry<S> {
         let mut agents = agents;
         agents.sort_by(|left, right| left.id.as_str().cmp(right.id.as_str()));
 
-        // Build tool_names map from all available tools
-        let tool_names: Map<String, Value> = ToolCatalog::iter()
-            .filter(|tool| {
-                // Only include tools that are supported (filter sem_search if
-                // not supported)
-                if matches!(tool, ToolCatalog::SemSearch(_)) {
-                    sem_search_supported
-                } else {
-                    true
-                }
-            })
-            .map(|tool| {
-                let def = tool.definition();
-                (def.name.to_string(), json!(def.name.to_string()))
-            })
+        let mut definitions: Vec<_> = ToolCatalog::iter()
+            .filter(|tool| sem_search_supported || !matches!(tool, ToolCatalog::SemSearch(_)))
+            .map(|tool| tool.definition())
+            .collect();
+        let tool_names: Map<String, Value> = definitions
+            .iter()
+            .map(|def| (def.name.to_string(), json!(def.name.to_string())))
             .collect();
 
         // Create template data with environment nested under "env"
@@ -334,24 +326,12 @@ impl<S> ToolRegistry<S> {
             ..Default::default()
         };
 
-        ToolCatalog::iter()
-            .filter(|tool| {
-                // Filter out sem_search if cwd is not indexed
-                if matches!(tool, ToolCatalog::SemSearch(_)) {
-                    sem_search_supported
-                } else {
-                    true
-                }
-            })
-            .map(|tool| {
-                let mut def = tool.definition();
-                // Render template variables in description
-                if let Ok(rendered) = handlebars.render_template(&def.description, &ctx) {
-                    def.description = rendered;
-                }
-                def
-            })
-            .collect::<Vec<_>>()
+        for def in &mut definitions {
+            if let Ok(rendered) = handlebars.render_template(&def.description, &ctx) {
+                def.description = rendered;
+            }
+        }
+        definitions
     }
 
     /// Validates if a tool is supported by both the agent and the system.

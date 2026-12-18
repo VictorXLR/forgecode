@@ -1,6 +1,7 @@
 use gh_workflow::generate::Generate;
 use gh_workflow::*;
 
+use crate::conditions::upstream_only;
 use crate::jobs::{sync_all_issues_job, sync_pr_job};
 
 /// Generate the bounty management workflow (v2).
@@ -37,8 +38,11 @@ pub fn generate_bounty_workflow() {
                 .issues(Level::Write)
                 .pull_requests(Level::Write),
         )
-        .add_job("sync-all-issues", sync_all_issues_job())
-        .add_job("sync-pr", sync_pr_job());
+        .add_job(
+            "sync-all-issues",
+            sync_all_issues_job().cond(upstream_only()),
+        )
+        .add_job("sync-pr", sync_pr_job().cond(upstream_only()));
 
     Generate::new(workflow)
         .name("bounty.yml")

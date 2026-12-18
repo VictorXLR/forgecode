@@ -1,6 +1,7 @@
 use gh_workflow::generate::Generate;
 use gh_workflow::*;
 
+use crate::conditions::upstream_only;
 use crate::jobs::{ReleaseBuilderJob, release_homebrew_job, release_npm_job};
 
 /// Generate npm release workflow
@@ -21,7 +22,10 @@ pub fn release_publish() {
                 .contents(Level::Write)
                 .pull_requests(Level::Write),
         )
-        .add_job("build_release", release_build_job.into_job())
+        .add_job(
+            "build_release",
+            release_build_job.into_job().cond(upstream_only()),
+        )
         .add_job("npm_release", npm_release_job)
         .add_job("homebrew_release", homebrew_release_job);
 

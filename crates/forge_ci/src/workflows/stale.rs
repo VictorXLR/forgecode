@@ -3,6 +3,8 @@ use gh_workflow::*;
 use indexmap::indexmap;
 use serde_json::json;
 
+use crate::conditions::upstream_only;
+
 /// Generate the stale issues and PRs workflow
 pub fn generate_stale_workflow() {
     let workflow = Workflow::default()
@@ -22,6 +24,7 @@ pub fn generate_stale_workflow() {
         .add_job(
             "stale",
             Job::new("Stale Issues")
+                .cond(upstream_only())
                 .add_step(
                     Step::new("Mark Stale Issues").uses("actions", "stale", "v10")
                         .with(Input::from(indexmap! {

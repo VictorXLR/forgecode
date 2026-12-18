@@ -1,0 +1,10 @@
+{
+  "id": "4cbcd5c63485421999cf25487ce988c8",
+  "time": "2026-12-16T08:17:33Z",
+  "kind": "changed",
+  "summary": "Rewrite README config docs for ~/.forge/.forge.toml (replacing forge.yaml examples), describe custom commands as Markdown with front-matter, correct FORGE_* env var names, point links at the fork, and fix the tool registration path in docs/tool-guidelines.md",
+  "agent": "claude",
+  "details": "Docs only. Removed custom_rules and max_walker_depth examples (no such config keys). FORGE_HTTP__MIN_TLS_VERSION fails to parse from env (1.2 read as a number); README says to set it in .forge.toml. Stale env var names remain in code comments in forge_domain http_config.rs and forge_services image-size errors.",
+  "verified": "throwaway cargo test in forge_config (not committed): every toml block in README parsed via ConfigReader on top of defaults with no ignored keys, and each documented FORGE_* env var mapped to the right ForgeConfig field; manual check of command loader, CLI subcommands and path helpers",
+  "ref": "#7"
+}

@@ -8,6 +8,7 @@
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand, ValueEnum};
+use forge_config::{ForgeConfig, SandboxRuntime};
 use forge_domain::{AgentId, ConversationId, Effort, ModelId, ProviderId, ServiceTier};
 
 #[derive(Parser)]
@@ -50,6 +51,15 @@ pub struct Cli {
     #[arg(long)]
     pub sandbox: Option<String>,
 
+    /// Run the agent's shell commands inside an isolated smolvm microVM.
+    ///
+    /// Same as `[sandbox] runtime = "smolvm"` in `.forge.toml`; the other
+    /// `[sandbox]` settings (image, network, allow_hosts, ...) still apply.
+    /// Needs KVM on Linux, Hypervisor.framework on macOS or the Windows
+    /// Hypervisor Platform.
+    #[arg(long, default_value_t = false)]
+    pub vm: bool,
+
     /// Enable verbose logging output.
     #[arg(long, default_value_t = false)]
     pub verbose: bool,
@@ -68,6 +78,15 @@ pub struct Cli {
 }
 
 impl Cli {
+    /// Applies CLI flags that override configuration, such as `--vm`.
+    pub fn apply_to_config(vm: bool, mut config: ForgeConfig) -> ForgeConfig {
+        if vm {
+            let sandbox = config.sandbox.take().unwrap_or_default();
+            config.sandbox = Some(sandbox.runtime(SandboxRuntime::Smolvm));
+        }
+        config
+    }
+
     /// Determines whether the CLI should start in interactive mode.
     ///
     /// Returns true when no prompt, piped input, or subcommand is provided,
@@ -1002,6 +1021,32 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+
+    #[test]
+    fn test_vm_flag_defaults_off() {
+        let fixture = Cli::parse_from(["forge"]);
+        let actual = Cli::apply_to_config(fixture.vm, ForgeConfig::default()).sandbox;
+        let expected = None;
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_vm_flag_turns_on_smolvm_keeping_other_settings() {
+        let fixture = Cli::parse_from(["forge", "--vm"]);
+        let config = ForgeConfig::default().sandbox(
+            forge_config::SandboxConfig::default()
+                .image("rust:1-slim")
+                .network(true),
+        );
+        let actual = Cli::apply_to_config(fixture.vm, config).sandbox;
+        let expected = Some(
+            forge_config::SandboxConfig::default()
+                .runtime(SandboxRuntime::Smolvm)
+                .image("rust:1-slim")
+                .network(true),
+        );
+        assert_eq!(actual, expected);
+    }
 
     #[test]
     fn test_data_command_group_conversion() {

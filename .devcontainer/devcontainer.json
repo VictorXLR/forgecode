@@ -17,7 +17,8 @@
       "upgradePackages": true,
       "username": "vscode",
       "uid": "automatic",
-      "gid": "automatic"
+      "gid": "automatic",
+      "configureZshAsDefaultShell": true
     }
   },
   "containerEnv": {
@@ -35,5 +36,5 @@
       }
     }
   },
-  "postCreateCommand": "sudo apt-get update && sudo apt-get install -y fzf fd-find && npm i -g forgecode && rustup component add clippy rustfmt && cargo install cargo-insta && cargo install cargo-nextest && cargo install ast-grep && chsh -s /usr/bin/zsh"
+  "postCreateCommand": "bash .devcontainer/setup.sh"
 }

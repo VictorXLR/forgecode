@@ -1,0 +1,10 @@
+{
+  "id": "36a71c5195a8d4b584d9a29d9f948374",
+  "time": "2026-12-19T09:36:46.266048805Z",
+  "kind": "added",
+  "summary": "Fork releases attach a static i686 musl forge for iSH (iPad), its SHA-256 and scripts/install-ish.sh, built by the new fork-only fork-release.yml",
+  "agent": "claude",
+  "details": "i586 is impossible: ring asserts SSE2 on x86. Binary reports 0.1.0-dev, so it skips the upstream update check. victorxlr.me/forge (Homepage PR #40) wraps the installer. Not tested inside iSH itself.",
+  "verified": "local zigbuild i686 release; forge --version, agent list native and qemu-i386; install-ish.sh vs local server under setarch i686; cargo test -p forge_ci (+CI=true); clippy -p forge_ci -D warnings",
+  "ref": "#14"
+}

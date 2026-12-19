@@ -34,3 +34,8 @@ fn test_autofix_workflow() {
 fn test_bounty_workflow() {
     workflow::generate_bounty_workflow();
 }
+
+#[test]
+fn test_fork_release_workflow() {
+    workflow::generate_fork_release_workflow();
+}

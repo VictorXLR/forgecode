@@ -394,24 +394,14 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
         self.console.prompt(&mut forge_prompt).await
     }
 
-    pub async fn run(&mut self) {
-        match self.run_inner().await {
-            Ok(_) => {}
-            Err(error) => {
-                tracing::error!(error = ?error);
-
-                // Display the full error chain for better debugging
-                let mut error_message = error.to_string();
-                let mut source = error.source();
-                while let Some(err) = source {
-                    error_message.push_str(&format!("\n    Caused by: {}", err));
-                    source = err.source();
-                }
-
-                let _ =
-                    self.writeln_to_stderr(TitleFormat::error(error_message).display().to_string());
-            }
-        }
+    /// Runs the requested command or starts the interactive session.
+    ///
+    /// # Errors
+    /// Returns an error if startup or a one-shot operation fails.
+    pub async fn run(&mut self) -> Result<()> {
+        self.run_inner().await.inspect_err(|error| {
+            tracing::error!(error = ?error);
+        })
     }
 
     async fn run_inner(&mut self) -> Result<()> {
@@ -554,7 +544,8 @@ impl<A: API + ConsoleWriter + 'static, F: Fn(ForgeConfig) -> A + Send + Sync> UI
                     ListCommand::Config => {
                         self.on_show_config(porcelain).await?;
                     }
-                    ListCommand::Tool { agent } => {
+                    ListCommand::Tool { agent, agent_flag } => {
+                        let agent = agent.or(agent_flag).context("An agent ID is required")?;
                         self.on_show_tools(agent, porcelain).await?;
                     }
                     ListCommand::Mcp => {

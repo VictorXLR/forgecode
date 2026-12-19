@@ -48,8 +48,8 @@ fn enable_stdout_vt_processing() {
 async fn main() {
     if let Err(err) = run().await {
         eprintln!("{}", TitleFormat::error(format!("{err}")).display());
-        if let Some(cause) = err.chain().nth(1) {
-            eprintln!("{cause}");
+        for cause in err.chain().skip(1) {
+            eprintln!("    Caused by: {cause}");
         }
         std::process::exit(1);
     }
@@ -125,9 +125,7 @@ async fn run() -> Result<()> {
     let mut ui = UI::init(cli, config, move |config| {
         ForgeAPI::init(cwd.clone(), config)
     })?;
-    ui.run().await;
-
-    Ok(())
+    ui.run().await
 }
 
 #[cfg(test)]

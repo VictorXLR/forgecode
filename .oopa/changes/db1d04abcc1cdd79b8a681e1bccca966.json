@@ -1,0 +1,10 @@
+{
+  "id": "db1d04abcc1cdd79b8a681e1bccca966",
+  "time": "2026-12-19T10:19:43.463330132Z",
+  "kind": "changed",
+  "summary": "Codespaces and the dev container build forge from this checkout (with protoc 28.3) instead of installing the npm release",
+  "agent": "claude",
+  "details": "setup.sh is the postCreateCommand; LTO off for this build to shorten first start. Not run in a real Codespace.",
+  "verified": "bash -n setup.sh; protoc 28.3 download+unzip; same cargo install with LTO off on 4-core Linux (6.5 min clean), forge --version and agent list run",
+  "ref": "#15"
+}

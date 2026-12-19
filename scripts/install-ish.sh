@@ -4,17 +4,18 @@
 #   curl -fsSL https://github.com/VictorXLR/forgecode/releases/latest/download/install-ish.sh | sh
 #
 # Downloads the static i686 musl build from the latest release of
-# VictorXLR/forgecode, checks its SHA-256, makes sure it starts, and falls
-# back to the i586 build (no SSE2) if the i686 one does not.
+# VictorXLR/forgecode, checks its SHA-256, makes sure it starts and puts it
+# in /usr/local/bin.
 #
 # Environment:
 #   FORGE_VERSION      release tag to install (default: latest)
-#   FORGE_TARGET       i686-unknown-linux-musl or i586-unknown-linux-musl
 #   FORGE_INSTALL_DIR  where to put forge (default: /usr/local/bin)
-#   FORGE_BASE_URL     download binaries from here instead of GitHub
+#   FORGE_BASE_URL     download from here instead of GitHub releases
 set -eu
 
 REPO="VictorXLR/forgecode"
+TARGET="i686-unknown-linux-musl"
+NAME="forge-$TARGET"
 INSTALL_DIR="${FORGE_INSTALL_DIR:-/usr/local/bin}"
 
 if [ -n "${FORGE_BASE_URL:-}" ]; then
@@ -30,10 +31,7 @@ fail() { say "error: $*" >&2; exit 1; }
 
 case "$(uname -m)" in
     i386 | i486 | i586 | i686 | x86) ;;
-    *)
-        [ -n "${FORGE_TARGET:-}" ] ||
-            fail "this installer is for 32-bit x86 (iSH); uname -m says $(uname -m)"
-        ;;
+    *) fail "this installer is for 32-bit x86 (iSH); uname -m says $(uname -m)" ;;
 esac
 
 if command -v curl >/dev/null 2>&1; then
@@ -49,37 +47,20 @@ command -v sha256sum >/dev/null 2>&1 || fail "need sha256sum"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
-# Downloads, verifies and smoke-tests one target. Leaves $TMP_DIR/forge on
-# success.
-try_target() {
-    target="$1"
-    name="forge-$target"
-    say "Downloading $name ..."
-    fetch "$BASE_URL/$name" "$TMP_DIR/$name" || return 1
-    fetch "$BASE_URL/$name.sha256" "$TMP_DIR/$name.sha256" || return 1
+say "Downloading $NAME ..."
+fetch "$BASE_URL/$NAME" "$TMP_DIR/$NAME" || fail "could not download $BASE_URL/$NAME"
+fetch "$BASE_URL/$NAME.sha256" "$TMP_DIR/$NAME.sha256" ||
+    fail "could not download $BASE_URL/$NAME.sha256"
 
-    expected="$(cut -d ' ' -f 1 "$TMP_DIR/$name.sha256")"
-    actual="$(sha256sum "$TMP_DIR/$name" | cut -d ' ' -f 1)"
-    [ "$expected" = "$actual" ] || fail "checksum mismatch for $name"
+expected="$(cut -d ' ' -f 1 "$TMP_DIR/$NAME.sha256")"
+actual="$(sha256sum "$TMP_DIR/$NAME" | cut -d ' ' -f 1)"
+[ "$expected" = "$actual" ] || fail "checksum mismatch for $NAME"
 
-    chmod +x "$TMP_DIR/$name"
-    say "Checking that $name starts ..."
-    if "$TMP_DIR/$name" --version >/dev/null 2>&1; then
-        mv "$TMP_DIR/$name" "$TMP_DIR/forge"
-        return 0
-    fi
-    say "$name did not start here."
-    return 1
-}
-
-if [ -n "${FORGE_TARGET:-}" ]; then
-    try_target "$FORGE_TARGET" || fail "forge-$FORGE_TARGET did not install"
-elif ! try_target i686-unknown-linux-musl; then
-    say "Trying the i586 build, which avoids SSE2 ..."
-    try_target i586-unknown-linux-musl || fail "neither build starts on this system"
-fi
+chmod +x "$TMP_DIR/$NAME"
+"$TMP_DIR/$NAME" --version >/dev/null 2>&1 ||
+    fail "$NAME downloaded but does not start on this system"
 
 mkdir -p "$INSTALL_DIR"
-mv "$TMP_DIR/forge" "$INSTALL_DIR/forge"
+mv "$TMP_DIR/$NAME" "$INSTALL_DIR/forge"
 say "Installed $("$INSTALL_DIR/forge" --version) to $INSTALL_DIR/forge"
 say "Run: forge"

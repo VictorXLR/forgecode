@@ -5,9 +5,8 @@ use serde_json::json;
 use crate::conditions::{fork_only, is_fork};
 
 /// 32-bit x86 musl targets for iSH, the x86 Linux emulator on iPad and
-/// iPhone. `i686` uses SSE2; `i586` avoids it, as a fallback for
-/// instructions iSH does not emulate.
-const ISH_TARGETS: [&str; 2] = ["i686-unknown-linux-musl", "i586-unknown-linux-musl"];
+/// iPhone. (`i586` is not an option: `ring` requires SSE2 on x86.)
+const ISH_TARGETS: [&str; 1] = ["i686-unknown-linux-musl"];
 
 /// Files that can break the 32-bit build, so pull requests touching them
 /// build it too.
@@ -22,9 +21,9 @@ const BUILD_PATHS: [&str; 6] = [
 
 /// Generate the fork release workflow.
 ///
-/// On a fork, publishing a release builds static 32-bit musl binaries of
-/// `forge` and attaches them, their SHA-256 checksums and the iSH install
-/// script to the release. Pull requests that touch the build only build.
+/// On a fork, publishing a release builds a static 32-bit musl binary of
+/// `forge` and attaches it, its SHA-256 checksum and the iSH install script
+/// to the release. Pull requests that touch the build only build.
 pub fn generate_fork_release_workflow() {
     let mut pull_request = PullRequest::default().add_branch("main");
     for path in BUILD_PATHS {

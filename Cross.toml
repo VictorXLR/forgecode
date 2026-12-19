@@ -27,6 +27,30 @@ pre-build = [
     "chmod +x /usr/local/bin/protoc",
 ]
 
+# 32-bit x86 musl for iSH (iPad/iPhone); built by fork-release.yml
+[target.i686-unknown-linux-musl]
+image = "ghcr.io/cross-rs/i686-unknown-linux-musl:edge"
+pre-build = [
+    "sed -i 's|http://[a-z.]*archive.ubuntu.com|http://azure.archive.ubuntu.com|g; s|http://security.ubuntu.com|http://azure.archive.ubuntu.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true",
+    "apt-get update && apt-get install -y unzip",
+    "curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-linux-x86_64.zip",
+    "unzip -o protoc-28.3-linux-x86_64.zip -d /usr/local bin/protoc",
+    "unzip -o protoc-28.3-linux-x86_64.zip -d /usr/local 'include/*'",
+    "chmod +x /usr/local/bin/protoc",
+]
+
+# 32-bit x86 musl for iSH (iPad/iPhone); built by fork-release.yml
+[target.i586-unknown-linux-musl]
+image = "ghcr.io/cross-rs/i586-unknown-linux-musl:edge"
+pre-build = [
+    "sed -i 's|http://[a-z.]*archive.ubuntu.com|http://azure.archive.ubuntu.com|g; s|http://security.ubuntu.com|http://azure.archive.ubuntu.com|g' /etc/apt/sources.list /etc/apt/sources.list.d/*.list 2>/dev/null || true",
+    "apt-get update && apt-get install -y unzip",
+    "curl -LO https://github.com/protocolbuffers/protobuf/releases/download/v28.3/protoc-28.3-linux-x86_64.zip",
+    "unzip -o protoc-28.3-linux-x86_64.zip -d /usr/local bin/protoc",
+    "unzip -o protoc-28.3-linux-x86_64.zip -d /usr/local 'include/*'",
+    "chmod +x /usr/local/bin/protoc",
+]
+
 [target.aarch64-unknown-linux-musl]
 image = "ghcr.io/cross-rs/aarch64-unknown-linux-musl:edge"
 pre-build = [

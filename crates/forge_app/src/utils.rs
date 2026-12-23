@@ -719,8 +719,8 @@ pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
             // OpenAPI 3.0 doesn't support type arrays, so we convert them:
             // - ["string", "null"] -> type: "string", nullable: true
             // - ["string", "number"] -> anyOf: [{type: string}, {type: number}]
-            // - ["string", "number", "null"] -> anyOf: [{type: string}, {type: number}],
-            //   nullable: true
+            // - ["string", "number", "null"] -> anyOf: [{type: string}, {type:
+            //   number}], nullable: true
             if map.contains_key("type") && map["type"].is_array() {
                 let types = map.remove("type").unwrap();
                 if let serde_json::Value::Array(type_arr) = types {
@@ -1457,8 +1457,8 @@ mod tests {
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["properties"]["rich_text"]["type"], "array");
 
-        // 2. Check that the anyOf items have proper types and additionalProperties:
-        //    false
+        // 2. Check that the anyOf items have proper types and
+        //    additionalProperties: false
         let any_of = schema["properties"]["rich_text"]["items"]["anyOf"]
             .as_array()
             .unwrap();

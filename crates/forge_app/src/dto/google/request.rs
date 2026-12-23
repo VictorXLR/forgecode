@@ -675,7 +675,8 @@ mod tests {
 
         // Verify structure:
         // 1. First content: user message
-        // 2. Second content: assistant message (might be empty and filtered out)
+        // 2. Second content: assistant message (might be empty and filtered
+        //    out)
         // 3. Third content: ALL 13 tool results grouped together
 
         // Find the content with tool results

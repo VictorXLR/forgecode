@@ -562,16 +562,21 @@ pub fn enforce_strict_schema(schema: &mut serde_json::Value, strict_mode: bool) 
 }
 
 fn normalize_gemini_schema_subset_keywords(map: &mut serde_json::Map<String, serde_json::Value>) {
-    if let Some(exclusive_minimum) = map.remove("exclusiveMinimum") {
-        map.entry("minimum".to_string())
-            .or_insert(exclusive_minimum);
+    for (exclusive, alias, inclusive) in [
+        ("exclusiveMinimum", "exclusive_minimum", "minimum"),
+        ("exclusiveMaximum", "exclusive_maximum", "maximum"),
+    ] {
+        let value = map.remove(exclusive);
+        let alias_value = map.remove(alias);
+        if let Some(value) = value.or(alias_value) {
+            map.entry(inclusive.to_string()).or_insert(value);
+        }
     }
 
-    if let Some(exclusive_maximum) = map.remove("exclusiveMaximum") {
-        map.entry("maximum".to_string())
-            .or_insert(exclusive_maximum);
-    }
-
+    // The snake_case aliases are stripped for the same reason as their
+    // camelCase counterparts: the Gemini Schema proto does not declare them,
+    // so neither spelling is accepted. Tool schemas frequently originate
+    // from external sources (MCP servers) that emit either casing.
     for key in [
         "$schema",
         "$id",
@@ -581,15 +586,28 @@ fn normalize_gemini_schema_subset_keywords(map: &mut serde_json::Map<String, ser
         "$ref",
         "additionalItems",
         "additionalProperties",
+        "additional_items",
+        "additional_properties",
         "definitions",
+        "dependentRequired",
+        "dependentSchemas",
+        "dependent_required",
+        "dependent_schemas",
         "deprecated",
         "examples",
+        "prefixItems",
+        "prefix_items",
         "propertyNames",
+        "property_names",
         "title",
         "unevaluatedItems",
         "unevaluatedProperties",
+        "unevaluated_items",
+        "unevaluated_properties",
         "writeOnly",
         "readOnly",
+        "write_only",
+        "read_only",
     ] {
         map.remove(key);
     }
@@ -615,7 +633,17 @@ fn normalize_gemini_schema_subset_keywords(map: &mut serde_json::Map<String, ser
 ///   `properties`.
 /// - **Unsupported JSON Schema metadata and references are rejected**:
 ///   `$schema`, `$defs`, `$ref`, `title`, `additionalProperties`, and
-///   `propertyNames` are removed.
+///   `propertyNames` are removed. Both camelCase and snake_case spellings of
+///   these keywords are stripped, since external tool schemas (e.g. MCP
+///   servers) may emit either and the Gemini proto accepts neither.
+/// - **Draft 2020-12 tuple/conditional keywords are rejected**: `prefixItems`,
+///   `dependentSchemas`, and `dependentRequired` are removed. A tuple closed by
+///   `items: false` is approximated with `maxItems`.
+/// - **Boolean `items` are rejected**: Gemini requires `items` to be a schema
+///   object, so boolean schemas are replaced with an empty object, which the
+///   array handling below can then default.
+/// - **Boolean enum values are rejected**: `true`/`false` entries in `enum` are
+///   converted to their string form.
 /// - **Exclusive bounds are rejected**: `exclusiveMinimum` and
 ///   `exclusiveMaximum` are converted to `minimum` and `maximum` when the
 ///   inclusive bound is not already present.
@@ -623,10 +651,35 @@ fn normalize_gemini_schema_subset_keywords(map: &mut serde_json::Map<String, ser
 ///   style).
 /// - **Nullable types**: `{ "type": ["string", "null"] }` is converted to `{
 ///   "type": "string", "nullable": true }` (OpenAPI 3.0 style).
+///
+/// # Arguments
+/// * `schema` - Schema to normalize in place, preserving property names and
+///   literal default and enum data.
 pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
     match schema {
         serde_json::Value::Object(map) => {
+            // Gemini requires `items` to be a schema object and has no
+            // `prefixItems`. Draft 2020-12 allows boolean schemas: `items:
+            // false` closes a tuple defined by `prefixItems`. Capture the
+            // tuple length before the keywords are stripped, then encode it
+            // as `maxItems` and replace the boolean with an empty object
+            // schema that the array handling below can default.
+            let is_closed_tuple = matches!(map.get("items"), Some(serde_json::Value::Bool(false)));
+            let prefix_len = map
+                .get("prefixItems")
+                .or_else(|| map.get("prefix_items"))
+                .and_then(|v| v.as_array())
+                .map(|a| a.len() as u64);
+
             normalize_gemini_schema_subset_keywords(map);
+
+            if matches!(map.get("items"), Some(serde_json::Value::Bool(_))) {
+                if is_closed_tuple && let Some(len) = prefix_len {
+                    map.entry("maxItems".to_string())
+                        .or_insert(serde_json::Value::Number(len.into()));
+                }
+                map.insert("items".to_string(), serde_json::json!({}));
+            }
 
             // Convert const to enum
             if let Some(const_value) = map.remove("const")
@@ -642,8 +695,8 @@ pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
             // OpenAPI 3.0 doesn't support type arrays, so we convert them:
             // - ["string", "null"] -> type: "string", nullable: true
             // - ["string", "number"] -> anyOf: [{type: string}, {type: number}]
-            // - ["string", "number", "null"] -> anyOf: [{type: string}, {type:
-            //   number}], nullable: true
+            // - ["string", "number", "null"] -> anyOf: [{type: string}, {type: number}],
+            //   nullable: true
             if map.contains_key("type") && map["type"].is_array() {
                 let types = map.remove("type").unwrap();
                 if let serde_json::Value::Array(type_arr) = types {
@@ -732,13 +785,13 @@ pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
             // integer enums). Only change the type when there's an
             // enum — a bare integer/number type without enum is
             // valid for Gemini.
-            let has_numeric_type_with_enum = map
+            let has_scalar_type_with_enum = map
                 .get("type")
                 .and_then(|v| v.as_str())
-                .is_some_and(|t| t == "integer" || t == "number")
+                .is_some_and(|t| t == "integer" || t == "number" || t == "boolean")
                 && map.contains_key("enum");
 
-            if has_numeric_type_with_enum {
+            if has_scalar_type_with_enum {
                 map.insert(
                     "type".to_string(),
                     serde_json::Value::String("string".to_string()),
@@ -751,6 +804,9 @@ pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
                     .iter()
                     .map(|v| match v {
                         serde_json::Value::Number(n) => serde_json::Value::String(n.to_string()),
+                        // Gemini requires enum values to be strings; booleans
+                        // (like numbers) are converted to their string form.
+                        serde_json::Value::Bool(b) => serde_json::Value::String(b.to_string()),
                         other => other.clone(),
                     })
                     .collect();
@@ -831,35 +887,20 @@ pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
                 });
             }
 
-            // Recursively sanitize all nested schemas
-            for key in ["properties", "$defs", "definitions", "patternProperties"] {
-                if let Some(serde_json::Value::Object(named_schemas)) = map.get_mut(key) {
-                    for value in named_schemas.values_mut() {
-                        sanitize_gemini_schema(value);
+            // Property maps contain user-chosen names, not schema keywords.
+            // Literal data must also survive unchanged. Other values may
+            // contain nested schema arrays or snake_case combiner aliases.
+            for (key, value) in map.iter_mut() {
+                match key.as_str() {
+                    "properties" | "patternProperties" | "pattern_properties" => {
+                        if let serde_json::Value::Object(properties) = value {
+                            for schema in properties.values_mut() {
+                                sanitize_gemini_schema(schema);
+                            }
+                        }
                     }
-                }
-            }
-
-            for key in [
-                "items",
-                "contains",
-                "not",
-                "if",
-                "then",
-                "else",
-                "additionalItems",
-                "unevaluatedProperties",
-            ] {
-                if let Some(value) = map.get_mut(key) {
-                    sanitize_gemini_schema(value);
-                }
-            }
-
-            for key in ["allOf", "anyOf", "oneOf", "prefixItems"] {
-                if let Some(serde_json::Value::Array(items)) = map.get_mut(key) {
-                    for value in items.iter_mut() {
-                        sanitize_gemini_schema(value);
-                    }
+                    "default" | "enum" | "example" => {}
+                    _ => sanitize_gemini_schema(value),
                 }
             }
         }
@@ -1429,8 +1470,8 @@ mod tests {
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["properties"]["rich_text"]["type"], "array");
 
-        // 2. Check that the anyOf items have proper types and
-        //    additionalProperties: false
+        // 2. Check that the anyOf items have proper types and additionalProperties:
+        //    false
         let any_of = schema["properties"]["rich_text"]["items"]["anyOf"]
             .as_array()
             .unwrap();
@@ -2877,5 +2918,144 @@ mod tests {
 
         assert_eq!(schema["type"], "object");
         assert_eq!(schema["properties"]["name"]["type"], "string");
+    }
+
+    #[test]
+    fn test_gemini_nested_mcp_schema_compatibility() {
+        let mut fixture = json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "one_of": [[{
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "coords": {
+                                "type": "array",
+                                "prefixItems": [{"type": "number"}, {"type": "number"}],
+                                "items": false
+                            },
+                            "enabled": {"type": "boolean", "enum": [true, false]},
+                            "options": {"type": "array", "items": true}
+                        }
+                    }]]
+                }
+            }
+        });
+
+        sanitize_gemini_schema(&mut fixture);
+        let actual = fixture;
+
+        let expected = json!({
+            "type": "object",
+            "properties": {
+                "query": {
+                    "one_of": [[{
+                        "type": "object",
+                        "properties": {
+                            "coords": {
+                                "type": "array", "maxItems": 2,
+                                "items": {"type": "string"}
+                            },
+                            "enabled": {"type": "string", "enum": ["true", "false"]},
+                            "options": {"type": "array", "items": {"type": "string"}}
+                        }
+                    }]]
+                }
+            }
+        });
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_gemini_preserves_property_names_and_literal_data() {
+        let mut fixture = json!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string", "title": "Name"},
+                "additionalProperties": {"type": "boolean"},
+                "prefixItems": {"type": "string"},
+                "type": {"type": "string"},
+                "required": {"type": "boolean"},
+                "default": {
+                    "type": "object",
+                    "default": {"title": "Keep", "additionalProperties": false, "type": "array"}
+                }
+            },
+            "required": ["title", "additionalProperties", "prefixItems", "type", "required"]
+        });
+
+        sanitize_gemini_schema(&mut fixture);
+        let actual = fixture;
+
+        let expected = json!({
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "additionalProperties": {"type": "boolean"},
+                "prefixItems": {"type": "string"},
+                "type": {"type": "string"},
+                "required": {"type": "boolean"},
+                "default": {
+                    "type": "object",
+                    "default": {"title": "Keep", "additionalProperties": false, "type": "array"}
+                }
+            },
+            "required": ["title", "additionalProperties", "prefixItems", "type", "required"]
+        });
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_gemini_keyword_aliases_and_existing_bounds() {
+        let mut fixture = json!({
+            "type": "object",
+            "dependentRequired": {"a": ["b"]},
+            "dependent_schemas": {"a": {"type": "object"}},
+            "additional_properties": false,
+            "property_names": {"type": "string"},
+            "read_only": true,
+            "properties": {
+                "count": {
+                    "type": "integer", "minimum": 5,
+                    "exclusiveMinimum": 1, "exclusive_minimum": 2,
+                    "exclusiveMaximum": 10, "exclusive_maximum": 11
+                },
+                "tuple": {
+                    "type": "array", "prefix_items": [{"type": "number"}],
+                    "maxItems": 0, "items": false
+                }
+            }
+        });
+
+        sanitize_gemini_schema(&mut fixture);
+        let actual = fixture;
+
+        let expected = json!({
+            "type": "object",
+            "properties": {
+                "count": {"type": "integer", "minimum": 5, "maximum": 10},
+                "tuple": {"type": "array", "maxItems": 0, "items": {"type": "string"}}
+            }
+        });
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_gemini_walk_reaches_deep_schema_arrays() {
+        let mut fixture = json!({
+            "x-vendor-wrapper": {"nested": {"oneOf": [
+                {"additionalProperties": false},
+                [{"prefixItems": [{"type": "number"}]}]
+            ]}}
+        });
+
+        sanitize_gemini_schema(&mut fixture);
+        let actual = fixture;
+
+        let expected = json!({
+            "x-vendor-wrapper": {"nested": {"oneOf": [{}, [{}]]}}
+        });
+        assert_eq!(actual, expected);
     }
 }

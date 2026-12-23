@@ -70,10 +70,13 @@ pub struct Cli {
 impl Cli {
     /// Determines whether the CLI should start in interactive mode.
     ///
-    /// Returns true when no prompt, piped input, or subcommand is provided,
-    /// indicating the user wants to enter interactive mode.
+    /// Returns true when no prompt, piped input, event, or subcommand is
+    /// provided, indicating the user wants to enter interactive mode.
     pub fn is_interactive(&self) -> bool {
-        self.prompt.is_none() && self.piped_input.is_none() && self.subcommands.is_none()
+        self.prompt.is_none()
+            && self.piped_input.is_none()
+            && self.event.is_none()
+            && self.subcommands.is_none()
     }
 }
 
@@ -461,8 +464,12 @@ pub enum ListCommand {
     /// List tools for a specific agent.
     #[command(alias = "tools")]
     Tool {
+        /// Agent ID to list tools for (positional form).
+        #[arg(required_unless_present = "agent_flag")]
+        agent: Option<AgentId>,
         /// Agent ID to list tools for.
-        agent: AgentId,
+        #[arg(long = "agent", conflicts_with = "agent")]
+        agent_flag: Option<AgentId>,
     },
 
     /// List MCP servers.
@@ -1337,7 +1344,7 @@ mod tests {
         let fixture = Cli::parse_from(["forge", "list", "tool", "sage"]);
         let actual = match fixture.subcommands {
             Some(TopLevelCommand::List(list)) => match list.command {
-                ListCommand::Tool { agent } => agent,
+                ListCommand::Tool { agent, agent_flag } => agent.or(agent_flag).unwrap(),
                 _ => AgentId::default(),
             },
             _ => AgentId::default(),
@@ -1759,6 +1766,29 @@ mod tests {
         let actual = fixture.is_interactive();
         let expected = true;
         assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_cli_definition_is_consistent() {
+        use clap::CommandFactory;
+
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn test_helios_alias_with_dash_prefixed_prompt() {
+        let fixture = Cli::parse_from(["forge", "--aid", "helios", "-p", "--literal"]);
+        let actual = (fixture.agent, fixture.prompt);
+        let expected = (Some(AgentId::new("helios")), Some("--literal".to_string()));
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn test_event_dispatch_is_not_interactive() {
+        for flag in ["--event", "-e"] {
+            let fixture = Cli::parse_from(["forge", flag, "{}"]);
+            assert!(!fixture.is_interactive());
+        }
     }
 
     #[test]

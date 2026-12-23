@@ -1502,6 +1502,101 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn test_replays_encrypted_reasoning_after_reopening_conversation_database() {
+        use std::sync::Arc;
+
+        use forge_domain::{
+            Conversation, ConversationRepository, MessagePhase, ReasoningFull, TextMessage,
+            ToolResult, WorkspaceHash,
+        };
+
+        use crate::conversation::ConversationRepositoryImpl;
+        use crate::database::{DatabasePool, PoolConfig};
+
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("forge.db");
+        let open_repository = || {
+            let pool = DatabasePool::try_from(PoolConfig::new(database.clone())).unwrap();
+            ConversationRepositoryImpl::new(Arc::new(pool), WorkspaceHash::new(0))
+        };
+
+        let mut assistant = TextMessage::assistant(
+            "Checking the project",
+            Some(vec![
+                ReasoningFull::default()
+                    .type_of(Some("reasoning.encrypted".to_string()))
+                    .id(Some("rs_restart".to_string()))
+                    .data(Some("opaque_test_payload".to_string())),
+                ReasoningFull::default()
+                    .type_of(Some("reasoning.summary".to_string()))
+                    .id(Some("rs_restart".to_string()))
+                    .text(Some("First turn summary".to_string())),
+            ]),
+            None,
+        );
+        assistant.phase = Some(MessagePhase::Commentary);
+        assistant.tool_calls = Some(vec![fixture_tool_call(
+            "read",
+            "call_restart",
+            r#"{"path":"README.md"}"#,
+        )]);
+        let tool_result = ToolResult::new("read")
+            .call_id(Some(ToolCallId::new("call_restart")))
+            .success("Project README");
+        let fixture = Conversation::generate().context(
+            ChatContext::default()
+                .add_message(ContextMessage::user("Start", None))
+                .add_message(ContextMessage::Text(assistant))
+                .add_message(ContextMessage::tool_result(tool_result)),
+        );
+        let conversation_id = fixture.id;
+        {
+            let repository = open_repository();
+            repository.upsert_conversation(fixture).await.unwrap();
+        }
+
+        let repository = open_repository();
+        let resumed = repository
+            .get_conversation(&conversation_id)
+            .await
+            .unwrap()
+            .unwrap();
+        let request = oai::CreateResponse::from_domain(
+            resumed
+                .context
+                .unwrap()
+                .add_message(ContextMessage::user("Continue", None)),
+        )
+        .unwrap();
+        let items = serde_json::to_value(request.input).unwrap();
+        let actual = items
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| match item["type"].as_str().unwrap() {
+                "reasoning" => json!([
+                    item["type"],
+                    item["id"],
+                    item["encrypted_content"],
+                    item["summary"]
+                ]),
+                "message" => json!([item["role"], item["phase"]]),
+                _ => json!([item["type"], item["call_id"]]),
+            })
+            .collect::<Vec<_>>();
+
+        let expected = json!([
+            ["user", null],
+            ["reasoning", "rs_restart", "opaque_test_payload", [{"type":"summary_text","text":"First turn summary"}]],
+            ["assistant", "commentary"],
+            ["function_call", "call_restart"],
+            ["function_call_output", "call_restart"],
+            ["user", null]
+        ]);
+        assert_eq!(serde_json::Value::Array(actual), expected);
+    }
+
     #[test]
     fn test_codex_request_skips_invalid_encrypted_reasoning_details() -> anyhow::Result<()> {
         use forge_domain::ReasoningFull;

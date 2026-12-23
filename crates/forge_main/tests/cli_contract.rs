@@ -2,6 +2,7 @@
 
 use std::process::{Command, Output};
 
+use bstr::ByteSlice;
 use forge_domain::{CostPeriod, CostReport};
 use pretty_assertions::assert_eq;
 
@@ -49,10 +50,7 @@ fn public_help_paths_and_aliases_work() {
     ] {
         let actual = run(&fixture, args);
         assert_eq!(actual.status.code(), Some(0), "{args:?}");
-        assert!(
-            String::from_utf8_lossy(&actual.stdout).contains(expected),
-            "{args:?}"
-        );
+        assert!(actual.stdout.to_str_lossy().contains(expected), "{args:?}");
     }
 }
 
@@ -62,18 +60,18 @@ fn helios_is_listed_and_its_tools_are_available() {
     configure_session(&fixture);
     let actual = run(&fixture, &["list", "agent", "--porcelain"]);
     assert_eq!(actual.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&actual.stdout).contains("helios"));
+    assert!(actual.stdout.to_str_lossy().contains("helios"));
 
     let actual = run(
         &fixture,
         &["list", "tool", "--agent", "helios", "--porcelain"],
     );
     assert_eq!(actual.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&actual.stdout).contains("[✓] read"));
+    assert!(actual.stdout.to_str_lossy().contains("[✓] read"));
 
     let legacy = run(&fixture, &["list", "tools", "helios", "--porcelain"]);
     assert_eq!(legacy.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&legacy.stdout).contains("[✓] read"));
+    assert!(legacy.stdout.to_str_lossy().contains("[✓] read"));
 
     let missing = run(&fixture, &["list", "tool"]);
     assert_eq!(missing.status.code(), Some(2));
@@ -92,7 +90,7 @@ fn persistent_effort_round_trips_without_inference() {
 
     let actual = run(&fixture, &["config", "get", "reasoning-effort"]);
     assert_eq!(actual.status.code(), Some(0));
-    assert_eq!(String::from_utf8_lossy(&actual.stdout).trim(), "persistent");
+    assert_eq!(actual.stdout.to_str_lossy().trim(), "persistent");
 }
 
 #[test]
@@ -100,7 +98,12 @@ fn parser_errors_and_runtime_errors_both_fail_the_command() {
     let fixture = tempfile::tempdir().unwrap();
     let actual = run(&fixture, &["--definitely-not-a-flag"]);
     assert_eq!(actual.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&actual.stderr).contains("--definitely-not-a-flag"));
+    assert!(
+        actual
+            .stderr
+            .to_str_lossy()
+            .contains("--definitely-not-a-flag")
+    );
 
     let actual = run(
         &fixture,
@@ -111,7 +114,7 @@ fn parser_errors_and_runtime_errors_both_fail_the_command() {
             "--md",
         ],
     );
-    assert!(String::from_utf8_lossy(&actual.stderr).contains("not found"));
+    assert!(actual.stderr.to_str_lossy().contains("not found"));
     assert_eq!(actual.status.code(), Some(1));
 }
 
@@ -128,7 +131,7 @@ fn cost_json_is_machine_readable_and_rejects_invalid_periods() {
 
     let actual = run(&fixture, &["cost", "invalid-period", "--json"]);
     assert!(actual.stdout.is_empty());
-    assert!(String::from_utf8_lossy(&actual.stderr).contains("Invalid cost period"));
+    assert!(actual.stderr.to_str_lossy().contains("Invalid cost period"));
     assert_eq!(actual.status.code(), Some(1));
 }
 
@@ -147,7 +150,7 @@ fn directory_flag_selects_the_project_agent_directory() {
 
     let actual = run(&fixture, &["list", "agent", "--custom", "--porcelain"]);
     assert_eq!(actual.status.code(), Some(0));
-    assert!(!String::from_utf8_lossy(&actual.stdout).contains("contract-agent"));
+    assert!(!actual.stdout.to_str_lossy().contains("contract-agent"));
 
     let actual = run(
         &fixture,
@@ -161,5 +164,5 @@ fn directory_flag_selects_the_project_agent_directory() {
         ],
     );
     assert_eq!(actual.status.code(), Some(0), "{:?}", actual.stderr);
-    assert!(String::from_utf8_lossy(&actual.stdout).contains("contract-agent"));
+    assert!(actual.stdout.to_str_lossy().contains("contract-agent"));
 }

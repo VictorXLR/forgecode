@@ -675,8 +675,7 @@ mod tests {
 
         // Verify structure:
         // 1. First content: user message
-        // 2. Second content: assistant message (might be empty and filtered
-        //    out)
+        // 2. Second content: assistant message (might be empty and filtered out)
         // 3. Third content: ALL 13 tool results grouped together
 
         // Find the content with tool results
@@ -806,6 +805,45 @@ mod tests {
         let fc_config = config.function_calling_config.unwrap();
         assert!(matches!(fc_config.mode, Some(FunctionCallingMode::Any)));
         assert_eq!(fc_config.allowed_function_names.unwrap(), vec!["my_tool"]);
+    }
+
+    #[test]
+    fn test_gemini_nullable_automation_filters() {
+        use forge_domain::ToolDefinition;
+        use pretty_assertions::assert_eq;
+        use serde_json::json;
+
+        let fixture = ToolDefinition::new("createAutomation").input_schema(schemars::json_schema!({
+            "type": "object",
+            "properties": {
+                "trigger": {"oneOf": [{"type": "object", "properties": {
+                    "changedFiles": {
+                        "description": "Filter files",
+                        "anyOf": [{
+                            "type": "object", "additionalProperties": false,
+                            "properties": {"glob": {"type": "array", "items": {"type": "string"}}},
+                            "required": ["glob"]
+                        }, {"type": "null"}]
+                    }
+                }}]}
+            }
+        }));
+
+        let actual = FunctionDeclaration::from(fixture).parameters;
+
+        let expected = json!({
+            "type": "object",
+            "properties": {
+                "trigger": {"oneOf": [{"type": "object", "properties": {
+                    "changedFiles": {
+                        "description": "Filter files", "type": "object", "nullable": true,
+                        "properties": {"glob": {"type": "array", "items": {"type": "string"}}},
+                        "required": ["glob"]
+                    }
+                }}]}
+            }
+        });
+        assert_eq!(actual, expected);
     }
 
     #[test]

@@ -640,15 +640,15 @@ fn normalize_gemini_schema_subset_keywords(map: &mut serde_json::Map<String, ser
 ///   `dependentSchemas`, and `dependentRequired` are removed. A tuple closed by
 ///   `items: false` is approximated with `maxItems`.
 /// - **Boolean `items` are rejected**: Gemini requires `items` to be a schema
-///   object, so boolean schemas are replaced with an empty object, which the
-///   array handling below can then default.
+///   object. Reuse a uniform tuple schema or fall back to the array default.
 /// - **Boolean enum values are rejected**: `true`/`false` entries in `enum` are
 ///   converted to their string form.
 /// - **Exclusive bounds are rejected**: `exclusiveMinimum` and
 ///   `exclusiveMaximum` are converted to `minimum` and `maximum` when the
 ///   inclusive bound is not already present.
-/// - **`const` is rejected**: Converted to single-value `enum` (OpenAPI 3.0
-///   style).
+/// - **`const` is rejected**: Converted to a single-value `enum`. An empty
+///   string is represented by a zero length bound because Gemini rejects empty
+///   enum entries.
 /// - **Nullable types**: `{ "type": ["string", "null"] }` is converted to `{
 ///   "type": "string", "nullable": true }` (OpenAPI 3.0 style).
 ///
@@ -658,28 +658,52 @@ fn normalize_gemini_schema_subset_keywords(map: &mut serde_json::Map<String, ser
 pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
     match schema {
         serde_json::Value::Object(map) => {
-            // Gemini requires `items` to be a schema object and has no
-            // `prefixItems`. Draft 2020-12 allows boolean schemas: `items:
-            // false` closes a tuple defined by `prefixItems`. Capture the
-            // tuple length before the keywords are stripped, then encode it
-            // as `maxItems` and replace the boolean with an empty object
-            // schema that the array handling below can default.
-            let is_closed_tuple = matches!(map.get("items"), Some(serde_json::Value::Bool(false)));
-            let prefix_len = map
-                .get("prefixItems")
-                .or_else(|| map.get("prefix_items"))
-                .and_then(|v| v.as_array())
-                .map(|a| a.len() as u64);
+            // Promote nullable branches before normalizing keywords. Otherwise
+            // a branch can reintroduce unsupported fields at this level.
+            while let Some(serde_json::Value::Array(mut branches)) = map.remove("anyOf") {
+                let original_len = branches.len();
+                branches.retain(|branch| {
+                    !branch.as_object().is_some_and(|obj| {
+                        obj.len() == 1 && obj.get("type").is_some_and(|t| t == "null")
+                    })
+                });
+                let nullable = branches.len() < original_len;
+                if nullable {
+                    map.insert("nullable".into(), true.into());
+                }
+                if nullable && matches!(branches.as_slice(), [serde_json::Value::Object(_)]) {
+                    if let Some(serde_json::Value::Object(branch)) = branches.pop() {
+                        map.extend(branch);
+                    }
+                } else {
+                    map.insert("anyOf".into(), branches.into());
+                    break;
+                }
+            }
+
+            // Approximate tuple schemas with a homogeneous item type and
+            // preserve the length bound when the tuple is closed.
+            if let Some(serde_json::Value::Bool(allow_more)) = map.get("items") {
+                let prefix = map
+                    .get("prefixItems")
+                    .or_else(|| map.get("prefix_items"))
+                    .and_then(serde_json::Value::as_array);
+                let item = prefix.and_then(|items| {
+                    let first = items.first()?;
+                    (first.is_object() && items.iter().all(|item| item == first))
+                        .then(|| first.clone())
+                });
+                if !allow_more && let Some(prefix) = prefix {
+                    let len = prefix.len();
+                    map.entry("maxItems").or_insert(len.into());
+                }
+                map.insert(
+                    "items".into(),
+                    item.unwrap_or_else(|| serde_json::json!({})),
+                );
+            }
 
             normalize_gemini_schema_subset_keywords(map);
-
-            if matches!(map.get("items"), Some(serde_json::Value::Bool(_))) {
-                if is_closed_tuple && let Some(len) = prefix_len {
-                    map.entry("maxItems".to_string())
-                        .or_insert(serde_json::Value::Number(len.into()));
-                }
-                map.insert("items".to_string(), serde_json::json!({}));
-            }
 
             // Convert const to enum
             if let Some(const_value) = map.remove("const")
@@ -734,57 +758,7 @@ pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
                 }
             }
 
-            // Handle anyOf with null type — elevate null to nullable.
-            // { anyOf: [{type: string, ...}, {type: null}] } -> { type: string,
-            // nullable: true, ... } { anyOf: [{type: string, ...},
-            // {type: number, ...}, {type: null}] } -> { anyOf:
-            // [{type: string}, {type: number}], nullable: true }
-            if let Some(serde_json::Value::Array(any_of)) = map.remove("anyOf") {
-                let (null_schemas, non_null_schemas): (Vec<_>, Vec<_>) =
-                    any_of.into_iter().partition(|s| {
-                        s.as_object().is_some_and(|o| {
-                            o.len() == 1 && o.get("type").is_some_and(|t| t == "null")
-                        })
-                    });
-
-                if !null_schemas.is_empty() && non_null_schemas.len() == 1 {
-                    // Single non-null branch with nullable: merge into this
-                    // schema
-                    let mut merged = non_null_schemas.into_iter().next().unwrap();
-                    if let serde_json::Value::Object(merged_map) = &mut merged {
-                        // Copy current schema's keys into the merged branch
-                        // (anyOf was already removed, so we copy everything
-                        // else)
-                        let current_keys: Vec<(String, serde_json::Value)> =
-                            map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-                        for (key, value) in current_keys {
-                            merged_map.entry(key).or_insert(value);
-                        }
-                    }
-                    map.insert("nullable".to_string(), serde_json::Value::Bool(true));
-                    // Put the merged schema back into map
-                    if let serde_json::Value::Object(merged_map) = merged {
-                        for (key, value) in merged_map {
-                            map.insert(key, value);
-                        }
-                    }
-                } else {
-                    // Either no null schemas, or multiple non-null schemas:
-                    // put anyOf back, possibly with nullable
-                    if !null_schemas.is_empty() {
-                        map.insert("nullable".to_string(), serde_json::Value::Bool(true));
-                    }
-                    map.insert(
-                        "anyOf".to_string(),
-                        serde_json::Value::Array(non_null_schemas),
-                    );
-                }
-            }
-
-            // Convert integer/number enum values to strings (Gemini rejects
-            // integer enums). Only change the type when there's an
-            // enum — a bare integer/number type without enum is
-            // valid for Gemini.
+            // Gemini expects string-valued enums, including scalar constants.
             let has_scalar_type_with_enum = map
                 .get("type")
                 .and_then(|v| v.as_str())
@@ -798,18 +772,31 @@ pub fn sanitize_gemini_schema(schema: &mut serde_json::Value) {
                 );
             }
 
-            // Convert any numeric enum values to strings
+            // Linear template titles use an empty string to clear the title.
+            // Preserve that choice without sending an invalid empty enum.
             if let Some(serde_json::Value::Array(enum_values)) = map.get_mut("enum") {
-                *enum_values = enum_values
-                    .iter()
-                    .map(|v| match v {
-                        serde_json::Value::Number(n) => serde_json::Value::String(n.to_string()),
-                        // Gemini requires enum values to be strings; booleans
-                        // (like numbers) are converted to their string form.
-                        serde_json::Value::Bool(b) => serde_json::Value::String(b.to_string()),
-                        other => other.clone(),
-                    })
-                    .collect();
+                for value in enum_values.iter_mut() {
+                    if value.is_number() || value.is_boolean() {
+                        *value = value.to_string().into();
+                    }
+                }
+                let original_len = enum_values.len();
+                enum_values.retain(|value| value != "");
+                if enum_values.len() < original_len {
+                    let remaining = std::mem::take(enum_values);
+                    map.remove("enum");
+                    if remaining.is_empty() {
+                        map.insert("type".into(), "string".into());
+                        map.insert("maxLength".into(), 0.into());
+                    } else {
+                        map.entry("anyOf").or_insert_with(|| {
+                            serde_json::json!([
+                                {"type": "string", "maxLength": 0},
+                                {"type": "string", "enum": remaining}
+                            ])
+                        });
+                    }
+                }
             }
 
             // Handle array schemas: ensure items field is present
@@ -2921,6 +2908,28 @@ mod tests {
     }
 
     #[test]
+    fn test_gemini_nullable_title_with_empty_string() {
+        let mut fixture = json!({
+            "anyOf": [{"anyOf": [
+                {"type": "string", "const": ""},
+                {"type": "string", "minLength": 1, "maxLength": 512}
+            ]}, {"type": "null"}]
+        });
+
+        sanitize_gemini_schema(&mut fixture);
+        let actual = fixture;
+
+        let expected = json!({
+            "nullable": true,
+            "anyOf": [
+                {"type": "string", "maxLength": 0},
+                {"type": "string", "minLength": 1, "maxLength": 512}
+            ]
+        });
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
     fn test_gemini_nested_mcp_schema_compatibility() {
         let mut fixture = json!({
             "type": "object",
@@ -2955,7 +2964,7 @@ mod tests {
                         "properties": {
                             "coords": {
                                 "type": "array", "maxItems": 2,
-                                "items": {"type": "string"}
+                                "items": {"type": "number"}
                             },
                             "enabled": {"type": "string", "enum": ["true", "false"]},
                             "options": {"type": "array", "items": {"type": "string"}}
@@ -3035,7 +3044,7 @@ mod tests {
             "type": "object",
             "properties": {
                 "count": {"type": "integer", "minimum": 5, "maximum": 10},
-                "tuple": {"type": "array", "maxItems": 0, "items": {"type": "string"}}
+                "tuple": {"type": "array", "maxItems": 0, "items": {"type": "number"}}
             }
         });
         assert_eq!(actual, expected);

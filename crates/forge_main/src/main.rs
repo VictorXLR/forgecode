@@ -104,8 +104,18 @@ async fn run() -> Result<()> {
 
     // Read and validate configuration at startup so any errors are surfaced
     // immediately rather than silently falling back to defaults at runtime.
-    let config =
-        ForgeConfig::read().context("Failed to read Forge configuration from .forge.toml")?;
+    let vm = cli.vm;
+    let config = Cli::apply_to_config(
+        vm,
+        ForgeConfig::read().context("Failed to read Forge configuration from .forge.toml")?,
+    );
+
+    // Fail fast when the VM sandbox is on but this host cannot run it, rather
+    // than on the agent's first command.
+    if let Some(sandbox) = config.sandbox.as_ref() {
+        forge_api::check_sandbox_host(sandbox)
+            .context("The VM sandbox is turned on but cannot run on this machine")?;
+    }
 
     // Handle worktree creation if specified
     let cwd: PathBuf = match (&cli.sandbox, &cli.directory) {
@@ -123,7 +133,7 @@ async fn run() -> Result<()> {
     };
 
     let mut ui = UI::init(cli, config, move |config| {
-        ForgeAPI::init(cwd.clone(), config)
+        ForgeAPI::init(cwd.clone(), Cli::apply_to_config(vm, config))
     })?;
     ui.run().await
 }

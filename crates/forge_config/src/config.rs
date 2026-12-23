@@ -10,7 +10,7 @@ use crate::reader::ConfigReader;
 use crate::writer::ConfigWriter;
 use crate::{
     AutoDumpFormat, Compact, Decimal, HttpConfig, ModelConfig, ProviderRouting, ReasoningConfig,
-    RetryConfig, ServiceTier, Update,
+    RetryConfig, SandboxConfig, ServiceTier, Update,
 };
 
 /// Wire protocol a provider uses for chat completions.
@@ -370,6 +370,11 @@ pub struct ForgeConfig {
     /// starts. Defaults to `false`, which leaves `:dynamic` inert.
     #[serde(default)]
     pub dynamic_runtime: bool,
+
+    /// Runs the agent's shell commands inside an isolated microVM. Off when
+    /// absent; see [`SandboxConfig`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox: Option<SandboxConfig>,
 }
 
 impl ForgeConfig {

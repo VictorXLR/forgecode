@@ -31,6 +31,7 @@ use crate::http::ForgeHttpInfra;
 use crate::inquire::ForgeInquire;
 use crate::mcp_client::ForgeMcpClient;
 use crate::mcp_server::ForgeMcpServer;
+use crate::sandbox::{self, VmSandbox};
 use crate::walker::ForgeWalkerService;
 
 #[derive(Clone)]
@@ -66,6 +67,7 @@ impl ForgeInfra {
     /// * `services_url` - Pre-validated URL for the gRPC workspace server
     pub fn new(cwd: PathBuf, config: forge_config::ForgeConfig) -> Self {
         let env = to_environment(cwd.clone());
+        let sandbox_root = cwd.clone();
         let config_infra = Arc::new(ForgeEnvironmentInfra::new(cwd, config.clone()));
         let file_write_service = Arc::new(ForgeFileWriteService::new());
         let config = config_infra.cached_config().unwrap_or(config);
@@ -85,6 +87,18 @@ impl ForgeInfra {
         let grpc_client = Arc::new(ForgeGrpcClient::new(config.services_url.clone()));
         let output_printer = Arc::new(StdConsoleWriter::default());
 
+        let mut command_executor =
+            ForgeCommandExecutorService::new(env.clone(), output_printer.clone());
+        if let Some(sandbox_config) = config.sandbox.as_ref()
+            && let Some(backend) = sandbox::backend_for(sandbox_config)
+        {
+            command_executor = command_executor.with_sandbox(Arc::new(VmSandbox::new(
+                backend,
+                sandbox_config,
+                sandbox_root,
+            )));
+        }
+
         Self {
             file_read_service,
             file_write_service,
@@ -93,10 +107,7 @@ impl ForgeInfra {
             file_meta_service,
             create_dirs_service: Arc::new(ForgeCreateDirsService),
             directory_reader_service,
-            command_executor_service: Arc::new(ForgeCommandExecutorService::new(
-                env.clone(),
-                output_printer.clone(),
-            )),
+            command_executor_service: Arc::new(command_executor),
             inquire_service: Arc::new(ForgeInquire::new()),
             mcp_server: ForgeMcpServer,
             walker_service: Arc::new(ForgeWalkerService::new()),
@@ -237,6 +248,18 @@ impl CommandInfra for ForgeInfra {
     ) -> anyhow::Result<CommandOutput> {
         self.command_executor_service
             .execute_command(command, working_dir, silent, env_vars)
+            .await
+    }
+
+    async fn execute_agent_command(
+        &self,
+        command: String,
+        working_dir: PathBuf,
+        silent: bool,
+        env_vars: Option<Vec<String>>,
+    ) -> anyhow::Result<CommandOutput> {
+        self.command_executor_service
+            .execute_agent_command(command, working_dir, silent, env_vars)
             .await
     }
 

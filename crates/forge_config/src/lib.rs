@@ -10,6 +10,7 @@ mod percentage;
 mod reader;
 mod reasoning;
 mod retry;
+mod sandbox;
 mod writer;
 
 pub use auto_dump::*;
@@ -24,6 +25,7 @@ pub use percentage::*;
 pub use reader::*;
 pub use reasoning::*;
 pub use retry::*;
+pub use sandbox::*;
 pub use writer::*;
 
 /// A `Result` type alias for this crate's [`Error`] type.

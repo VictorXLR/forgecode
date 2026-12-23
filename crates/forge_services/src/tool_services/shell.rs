@@ -53,7 +53,7 @@ impl<I: CommandInfra + EnvironmentInfra> ShellService for ForgeShell<I> {
 
         let mut output = self
             .infra
-            .execute_command(command, cwd, silent, env_vars)
+            .execute_agent_command(command, cwd, silent, env_vars)
             .await?;
 
         if !keep_ansi {
@@ -84,6 +84,16 @@ mod tests {
     #[async_trait]
     impl CommandInfra for MockCommandInfra {
         async fn execute_command(
+            &self,
+            _command: String,
+            _working_dir: PathBuf,
+            _silent: bool,
+            _env_vars: Option<Vec<String>>,
+        ) -> anyhow::Result<CommandOutput> {
+            panic!("the shell tool must run through execute_agent_command so the sandbox applies")
+        }
+
+        async fn execute_agent_command(
             &self,
             command: String,
             _working_dir: PathBuf,
